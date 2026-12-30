@@ -4,3 +4,5 @@
 #pair-form input{display:block;width:100%;background:#0e141d;color:var(--text);border:1px solid var(--line);padding:12px;margin:8px 0 12px;border-radius:9px;min-height:46px;font-size:16px}#links a{display:inline-block;padding:12px;margin:0 8px 8px 0;border:1px solid var(--line);border-radius:10px;text-decoration:none}
 #managed-usage{white-space:pre-line}#provider-list .actions{justify-content:flex-start;margin-top:8px}
 #release-catalog{margin-top:12px}#infrastructure-version{margin:14px 0;color:var(--muted)}#provider-form{scroll-margin-top:16px}
+
+.command-list{display:grid;gap:10px;margin:12px 0}.command-list>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;padding:10px;background:var(--surface,#161d28);border:1px solid #344050;border-radius:10px}.command-list span{grid-column:1/-1;font-size:.85rem;color:#a9b4c1}.command-list code{overflow-wrap:anywhere;white-space:normal;user-select:all}.command-list button{padding:8px 12px}.metric-row{display:grid;gap:4px;margin:9px 0}.metric-row progress{width:100%}#session-remaining{font-size:1.45rem}details summary{cursor:pointer;font-weight:600}#diagnostic-time{font-size:.85rem}

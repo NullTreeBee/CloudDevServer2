@@ -37,7 +37,7 @@ def packages(manifest):
             payload={**common,"schema":1,"assets":{path:(ROOT/"controller"/name).read_text() for path,name in names.items()}}
         elif component in {"api","runner"}:
             payload={**common,"schema":2,"component":component,"code":base64.b64encode(sign_release.zip_component(component)).decode()}
-        elif component in {"opencode","code-server"}:
+        elif component in {"opencode","code-server","codex"}:
             payload={**common,"schema":3,"component":component,"tool_version":item["tool_version"],"sha256":item["sha256"]}
         elif component=="infrastructure":
             payload={**common,"schema":4,"settings":item["settings"]}

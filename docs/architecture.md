@@ -37,7 +37,7 @@ rollback. This deliberately does not grant new IAM privileges or general
 CloudFormation execution. Tool updates use a fixed SSM document that rechecks
 the signed payload and the pinned upstream archive digest; candidates run as
 dev and service links are rolled back on failed health where possible.
-An explicitly authorized publisher can publish signed packages; runtime roles only retrieve the public key. No signing private key is shipped. Signed JavaScript and Lambda code are trusted
+An explicitly authorized publisher can publish signed packages; runtime roles only retrieve the public key. No signing private key is shipped. The fixed Codex setup document and signed tool updater run the full package installer under dev; versioned package selection, configuration and chat history persist on the encrypted workspace disk. Remote control is opt-in and no new public listener is created. Signed JavaScript and Lambda code are trusted
 publisher code. New privileges, resource types, network/region changes and
 updater/recovery changes still need a separately authorized stack update.
 
@@ -45,7 +45,7 @@ The file browser is a separate localhost service under dev, reached only via
 Tailscale Serve over 8447 with its own authenticated session. File operations
 cannot follow symlinks, escape the workspace root or overwrite existing files.
 The controller has no access to workspace file contents or web-tool passwords.
-Diagnostics expose allowlisted service state, disk percentages and sanitized token counters.
+Diagnostics expose allowlisted service state, memory, load, disk percentages, Codex version and sanitized token counters. A bounded, cancellable earlier stop schedule persists in the state table and never overrides hard runtime limits.
 The AI gateway listens on localhost as a dedicated non-root user; root-owned
 provider settings and encrypted SSM SecureStrings hold secrets, not dev or
 the browser. Fixed provider destinations prevent arbitrary managed API URLs.

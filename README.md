@@ -17,7 +17,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   after the phone disconnects. Emergency stop remains available during provisioning.
 - On-demand EC2 provisioning, power control, encrypted persistent workspace
   storage, storage growth and instance-type configuration. Bootstrap reuses V1
-  OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls.
+  OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls. Optional Codex CLI setup uses a pinned, SHA-256 verified full upstream package.
 - Tailscale key enrollment, private OpenCode, VS Code, browser files and SSH
   instructions, with a guided first-run checklist and private health diagnostics. No public EC2 ingress.
 - Monthly/session runtime protection, cost alert budgets, and provider-agnostic
@@ -25,6 +25,13 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
 - Manual and optional scheduled backups, compute-only destruction with required completed snapshot, restore to
   a new encrypted volume, plus explicit, reviewed deletion of retained disks
   and backups to manage storage costs.
+- Phone-first Codex setup and retry, private device-code login, persistent tmux
+  command shortcuts, signed Codex updates and opt-in experimental upstream
+  remote-control pairing instructions. Native Linux-to-iPhone pairing has not
+  been established; terminal access is the supported project workflow.
+- Estimated session countdown, optional earlier scheduled shutdown with cancel,
+  automatic memory/disk/load health reporting and private folder filtering,
+  copy-path and open-in-VS-Code shortcuts.
 - Phone-based provider setup for Bedrock, Gemini, OpenAI, Anthropic, OpenRouter,
   Mistral and DeepSeek; model discovery, default model, protected credentials,
   configurable simultaneous requests, RPM and conservative TPM.
@@ -80,7 +87,7 @@ and new resource types still require a separately authorized AWS stack update.
 Managed AI request concurrency is not OpenCode agent-task concurrency; direct
 provider logins bypass the gateway. A compatible model must be selected, and
 external provider billing is separate. The browser file manager covers common
-workspace operations, not full SFTP feature parity.
+workspace operations, not full SFTP feature parity. Codex sign-in/session files live on the encrypted workspace disk and may be included in its encrypted snapshots. A scheduled stop powers off running tasks; it cannot extend a hard runtime limit.
 Signed packages must come from a trusted publisher; the phone discovers and
 installs them, but upstream release creation/signing is not automatic.
 

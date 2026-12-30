@@ -55,7 +55,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
     path = event.get("rawPath")
     try:
         data = {} if path == "/api/release" or method=="GET" else body_object(event)
-        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop","diagnose","discover-models")) and path not in {"/api/cancel","/api/stop-now"}
+        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop","diagnose","discover-models","schedule-stop","cancel-scheduled-stop")) and path not in {"/api/cancel","/api/stop-now"}
         actor = actor_from_event(event, client_id, recent=recent, now=now.timestamp())
         state = store.read(default)
         if method == "GET" and path == "/api/status":
@@ -70,8 +70,9 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if method != "POST":
             return error_response(404, {"error": "Not found"})
         if path == "/api/jobs":
-            if set(data) - {"id", "action", "config", "snapshot_id", "volume_id", "component"}:
+            if set(data) - {"id", "action", "config", "snapshot_id", "volume_id", "component","minutes"}:
                 raise ValueError("Unknown request fields")
+            if "minutes" in data and data.get("action")!="schedule-stop":raise ValueError("Unexpected stop delay")
             proposed = data.get("config")
             if data.get("action") in {"pair-tailscale","configure-providers"}:
                 raise ValueError("Use the dedicated pairing endpoint")
@@ -81,6 +82,9 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
                 proposed = {"digest":state.get("controller_history",["builtin"])[0]} if state.get("controller_history") else None
             elif data.get("action")=="discover-models":
                 proposed={"provider":data.get("component")}
+            elif data.get("action")=="schedule-stop":
+                if set(data)!={"id","action","minutes"}:raise ValueError("Invalid stop schedule")
+                proposed={"minutes":data["minutes"]}
             elif data.get("action")=="rollback-infrastructure":
                 history=state.get("infra_history",[])
                 proposed={"settings":history[0]} if history else None

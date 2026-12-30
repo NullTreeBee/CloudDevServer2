@@ -125,7 +125,7 @@ def validate_release(bundle, public_modulus):
         if not code.startswith(b"PK\x03\x04") or len(code)>120000:
             raise ValueError("Invalid Lambda artifact")
     elif package["schema"]==3:
-        if set(package)!={"schema","version","api_version","component","tool_version","sha256"} or package["component"] not in {"opencode","code-server"}:
+        if set(package)!={"schema","version","api_version","component","tool_version","sha256"} or package["component"] not in {"opencode","code-server","codex"}:
             raise ValueError("Unknown workspace tool")
         if not isinstance(package["tool_version"],str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",package["tool_version"]):
             raise ValueError("Invalid tool version")
@@ -139,7 +139,7 @@ def validate_release(bundle, public_modulus):
             raise ValueError("Invalid release catalogue")
         found=set()
         for entry in package["entries"]:
-            if not isinstance(entry,dict) or set(entry)!={"digest","component","version","summary"} or entry["component"] not in {"controller","api","runner","opencode","code-server","infrastructure"} or not isinstance(entry["digest"],str) or not re.fullmatch(r"[0-9a-f]{64}",entry["digest"]) or not isinstance(entry["version"],str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",entry["version"]) or not isinstance(entry["summary"],str) or len(entry["summary"])>500 or entry["digest"] in found:
+            if not isinstance(entry,dict) or set(entry)!={"digest","component","version","summary"} or entry["component"] not in {"controller","api","runner","opencode","code-server","codex","infrastructure"} or not isinstance(entry["digest"],str) or not re.fullmatch(r"[0-9a-f]{64}",entry["digest"]) or not isinstance(entry["version"],str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",entry["version"]) or not isinstance(entry["summary"],str) or len(entry["summary"])>500 or entry["digest"] in found:
                 raise ValueError("Invalid release catalogue entry")
             found.add(entry["digest"])
     else:

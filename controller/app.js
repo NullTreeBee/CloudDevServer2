@@ -53,7 +53,7 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","rollback-infrastructure":"Infrastructure rollback"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
   const box=element("div","","job");box.append(element("h3",actions[job.action]||job.action),element("p",job.status+" · "+job.step));
@@ -66,6 +66,7 @@ function renderJob(job,controls){
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
     }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
+    if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
     const row=element("div","","actions"), approve=element("button","Approve plan","primary"),cancel=element("button","Cancel");
@@ -139,8 +140,18 @@ function render(){
   $("backend-versions").textContent="API Lambda: "+(versions.api||"built-in")+" · Worker Lambda: "+(versions.runner||"built-in");
   $("rollback-api").disabled=!!live||!history.api?.length;
   $("rollback-runner").disabled=!!live||!history.runner?.length;
-  $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled");
-  if(state.diagnostics)$("diagnostics").textContent=Object.entries(state.diagnostics).map(([key,value])=>key+": "+value).join(" · ");
+  $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled")+" · Codex: "+(state.diagnostics?.codex_version||state.tool_versions?.codex||"not yet reported");
+  const d=state.diagnostics||{};
+  $("diagnostics").textContent=state.diagnostics?Object.entries(d).filter(([k])=>k.startsWith("dev-")||["tailscaled","bootstrap"].includes(k)).map(([key,value])=>key+": "+value).join(" · "):"Health checks refresh automatically while running.";
+  $("diagnostic-time").textContent=state.diagnostic_at?"Last reported: "+new Date(state.diagnostic_at).toLocaleString():"No health check yet";
+  const metrics=$("machine-health");metrics.replaceChildren();
+  for(const [key,label] of [["memory_used_percent","Memory"],["workspace_disk_used_percent","Workspace disk"],["root_disk_used_percent","System disk"]]){
+    if(Number.isInteger(d[key])){const row=element("div","","metric-row"),progress=element("progress","");progress.max=100;progress.value=d[key];row.append(element("span",label+" · "+d[key]+"%"),progress);metrics.append(row);}
+  }
+  if(typeof d.load_1m==="number")metrics.append(element("p","1-minute load: "+d.load_1m+" · "+d.cpu_count+" CPUs · "+Math.round((d.memory_total_mib||0)/1024*10)/10+" GiB RAM"));
+  $("codex-state").textContent=state.codex_setup_error||((d.codex_version||state.tool_versions?.codex)?"Installed · "+(d.codex_version||state.tool_versions.codex):"Codex setup has not been verified yet.");
+  renderSession();
+
   $("rollback-infra").disabled=!!live||!state.infra_history?.length;
   $("infrastructure-version").textContent="Infrastructure settings: "+(state.infra?.log_retention_days||14)+" days logs · "+(state.infra?.api_rate||10)+" requests/sec API";
   renderAi(live,power);
@@ -149,10 +160,31 @@ function render(){
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
 
   document.querySelectorAll("[data-action]").forEach(b=>{
-    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(a==="diagnose"&&power!=="running");
+    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex"].includes(a)&&power!=="running");
   });
   renderConfig();
 }
+function renderSession(){
+  const start=state?.session_start?Date.parse(state.session_start):NaN;
+  const running=state?.power==="running"&&Number.isFinite(start);
+  $("session-panel").hidden=!running;
+  if(!running)return;
+  const elapsed=Math.max(0,(Date.now()-start)/1000);
+  const stopAt=state.stop_at?Date.parse(state.stop_at):Infinity;
+  const remaining=Math.max(0,Math.min(state.config.max_session_hours*3600-elapsed,state.config.monthly_runtime_hours*3600-(state.runtime_seconds||0),(stopAt-Date.now())/1000));
+  $("stop-schedule").textContent=Number.isFinite(stopAt)?"Scheduled stop: "+new Date(stopAt).toLocaleString():"Optional earlier automatic stop; never extends your runtime limits.";
+  $("cancel-schedule").hidden=!Number.isFinite(stopAt);
+  $("cancel-schedule").disabled=$("schedule-stop").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
+  const minutes=Math.floor(remaining/60);
+  $("session-remaining").textContent=remaining<60?"Less than a minute":Math.floor(minutes/60)+"h "+minutes%60+"m";
+}
+setInterval(renderSession,15000);
+$("schedule-stop").onclick=()=>{const minutes=Number($("stop-delay").value);if(confirm("Automatically power off in "+minutes+" minutes or sooner if a runtime limit is reached? Running tasks will stop."))mutate("jobs",{id:crypto.randomUUID(),action:"schedule-stop",minutes});};
+$("cancel-schedule").onclick=()=>submitJob("cancel-scheduled-stop");
+document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{
+  try{await navigator.clipboard.writeText(b.dataset.copy);notice("Command copied.");}
+  catch{notice("Clipboard unavailable. Select and copy the displayed command.");}
+});
 const providerNames={bedrock:"Amazon Bedrock",gemini:"Google Gemini",openai:"OpenAI",anthropic:"Anthropic",openrouter:"OpenRouter",mistral:"Mistral",deepseek:"DeepSeek"};
 const aiConfig=()=>structuredClone(state.ai||{providers:{},default:null,concurrency:2,rpm:30,tpm:120000});
 function sendAi(config,rotate=null,key=null){return mutate("providers",{id:crypto.randomUUID(),config,rotate,key});}

@@ -32,7 +32,7 @@ Log / API controls"];
     labelloc=b; label="Private on-demand workspace"; color="#94a3b8"; style="rounded"; bgcolor="#ecfdf5"; fontname="DejaVu Sans"; fontcolor="#334155"; fontsize=13; margin=20;
     ec2 [label="EC2 compute\nNo public ingress"];
     disk [label="Encrypted data disk\nSnapshots / restore"];
-    tools [label="OpenCode · VS Code · Files · SSH\nRootless tools"];
+    tools [label="Codex · OpenCode · VS Code · Files · SSH\nRootless tools"];
     ec2 -> disk;
     ec2 -> tools;
     gateway [label="Local AI gateway\nModel allowlist + rate controls"];

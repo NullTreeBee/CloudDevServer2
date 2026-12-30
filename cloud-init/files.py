@@ -13,8 +13,13 @@ ROOT="/srv/dev/home/workspace"
 LIMIT=32*1024*1024
 TOKEN=secrets.token_urlsafe(32)
 FLAGS=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
-STYLE="body{font:16px system-ui;background:#111;color:#eee;margin:auto;padding:20px;max-width:800px}a{color:#8cbaff}li{padding:12px;border-bottom:1px solid #333;overflow-wrap:anywhere}button,input{font:inherit;padding:10px;margin:4px}button{cursor:pointer}h1{font-size:22px}form{margin:12px 0}small{color:#bbb}"
-SCRIPT="""const path=document.body.dataset.path,token=document.body.dataset.token;
+STYLE="body{font:16px system-ui;background:#111;color:#eee;margin:auto;padding:20px;max-width:800px}a{color:#8cbaff}li{padding:12px;border-bottom:1px solid #333;overflow-wrap:anywhere}button,input{font:inherit;padding:10px;margin:4px}button{cursor:pointer}h1{font-size:22px}form{margin:12px 0}small{color:#bbb}nav{display:flex;gap:12px;flex-wrap:wrap;align-items:center}#filter{box-sizing:border-box;width:100%;margin:0 0 8px;color:#eee;background:#222;border:1px solid #555;border-radius:8px}li[hidden],a[hidden]{display:none}"
+SCRIPT=r"""const path=document.body.dataset.path,token=document.body.dataset.token;
+const folder='/srv/dev/home/workspace'+(path?'/'+path:'');
+const editor=document.querySelector('#editor');
+if(location.protocol==='https:'&&/^[a-z0-9.-]+\.ts\.net$/.test(location.hostname)){const url=new URL('https://'+location.hostname+':8445/');url.searchParams.set('folder',folder);editor.href=url.href;editor.hidden=false;}
+document.querySelector('#copy-path').onclick=async()=>{try{await navigator.clipboard.writeText(folder);document.querySelector('#file-status').textContent='Folder path copied';}catch{document.querySelector('#file-status').textContent=folder;}};
+document.querySelector('#filter').oninput=e=>{const query=e.target.value.toLowerCase();for(const row of document.querySelectorAll('li'))row.hidden=!row.textContent.toLowerCase().includes(query);};
 async function request(method,route,name,body){const p=path?path+'/'+name:name;const res=await fetch(route+'?path='+encodeURIComponent(p),{method,headers:{'X-CloudDev-File-Action':token},body});if(!res.ok){alert(await res.text());return false;}return true;}
 document.querySelector('#upload').onsubmit=async e=>{e.preventDefault();for(const f of document.querySelector('#files').files){if(!await request('PUT','/file',f.name,f))return;}location.reload();};
 document.querySelector('#mkdir').onsubmit=async e=>{e.preventDefault();if(await request('POST','/directory',document.querySelector('#name').value))location.reload();};
@@ -129,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
                         rows.append(f'<li><a href="/file{href}">{label}</a> <small>{info.st_size:,} B</small> <button data-delete="{html.escape(name,quote=True)}">Delete</button></li>')
             finally:os.close(fd)
             parent_path="/".join(parts(path)[:-1])
-            self.send(200,'<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Workspace files</title><link rel="stylesheet" href="/style.css"><body data-path="'+html.escape(path,quote=True)+'" data-token="'+TOKEN+'"><h1>Workspace files</h1><p>/'+html.escape(path)+'</p><p><a href="/?path='+quote(parent_path,safe="")+'">Parent folder</a></p><form id="upload"><label>Upload <input id="files" type="file" multiple required></label><button>Upload</button></form><form id="mkdir"><input id="name" placeholder="New folder" required><button>Create folder</button></form><ul>'+''.join(rows)+'</ul><script src="/app.js" defer></script></body></html>',"text/html; charset=utf-8")
+            self.send(200,'<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Workspace files</title><link rel="stylesheet" href="/style.css"><body data-path="'+html.escape(path,quote=True)+'" data-token="'+TOKEN+'"><h1>Workspace files</h1><p>/'+html.escape(path)+'</p><nav><a href="/?path='+quote(parent_path,safe="")+'">Parent folder</a><a id="editor" hidden target="_blank" rel="noreferrer">Open in VS Code</a><button id="copy-path" type="button">Copy folder path</button></nav><p id="file-status" role="status"></p><label for="filter">Filter this folder</label><input id="filter" type="search" placeholder="File or folder name"><form id="upload"><label>Upload <input id="files" type="file" multiple required></label><button>Upload</button></form><form id="mkdir"><input id="name" placeholder="New folder" required><button>Create folder</button></form><ul>'+''.join(rows)+'</ul><script src="/app.js" defer></script></body></html>',"text/html; charset=utf-8")
         except (OSError,ValueError,UnicodeError):self.send(404,"Path unavailable")
     def mutation(self,method):
         if not self.authorized():return

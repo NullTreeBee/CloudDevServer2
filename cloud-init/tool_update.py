@@ -18,10 +18,10 @@ HOME="/srv/dev/home"
 TOOLS={"opencode":("https://github.com/anomalyco/opencode/releases/download/v{v}/opencode-linux-x64.tar.gz","opencode",4096),
        "code-server":("https://github.com/coder/code-server/releases/download/v{v}/code-server-{v}-linux-amd64.tar.gz","code-server-{v}-linux-amd64/bin/code-server",8080)}
 
-def run_dev(*args):
+def run_dev(*args,timeout=180):
     return subprocess.run(["runuser","-u","dev","--","env","HOME="+HOME,
                            "AWS_EC2_METADATA_DISABLED=true",*map(str,args)],
-                          check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=180)
+                          check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout)
 
 def unpack(archive,destination):
     # Called only as the unprivileged developer account.
@@ -61,6 +61,14 @@ def update(bucket,region,release_key,digest):
         if package["schema"]!=3:
             raise ValueError("Not a workspace tool release")
         tool,version=package["component"],package["tool_version"]
+        if tool=="codex":
+            # The complete package and its versioned selection live in dev's
+            # persistent home. The signed digest is checked by the dev installer.
+            if not os.path.ismount("/srv/dev"):raise ValueError("Workspace not mounted")
+            result=run_dev("python3","-I","-c",CODEX_SOURCE,version,package["sha256"],timeout=530)
+            if result.stdout.decode().strip()!="codex "+version:raise ValueError("Codex update not verified")
+            print("codex "+version)
+            return
         url,relative,port=TOOLS[tool]
         link=BASE/(tool+"-current")
         unit="dev-"+tool+".service"

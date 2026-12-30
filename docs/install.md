@@ -78,6 +78,59 @@ built-in controller is always available at `/recovery` for rollback of a
 bad signed UI release or rollback of a prior backend Lambda version. The recovery API is separate from the updatable API alias. Full removal of the management stack and retained
 resources is deliberately a separate AWS console recovery action.
 
+## Codex from a phone
+
+After core workspace bootstrap the controller attempts optional Codex CLI setup
+using the official Linux x64 full package for version 0.180.0. The SHA-256 is
+pinned to the official OpenAI release asset; the separate fixed SSM task runs
+the installer as dev, not root. A failed download does not stop installation
+of the rest of the workspace. Retry from **Workspace → Codex**.
+The pinned package uses the upstream standalone layout, including its helper
+binaries. The persistent home keeps verified versions and CLI history on
+the encrypted workspace disk. Backups may contain cached access tokens;
+keep snapshots private and revoke credentials if a disk is exposed.
+
+In ChatGPT security settings, enable device-code login if available. In
+Shellfish or the VS Code terminal as dev run:
+
+```sh
+codex login --device-auth
+```
+
+Complete the official OpenAI authorization page on your phone. Never share a
+device or pairing code, access token or auth.json. ChatGPT subscription usage
+and separately billed API usage are distinct. Start a reconnectable terminal:
+
+```sh
+tmux new -As clouddev -c "$HOME/workspace"
+codex
+```
+
+Detach with Ctrl+B then D and reconnect to the same named tmux session.
+After EC2 stops or reboots the process ends; run `codex resume --last` to resume a
+persisted conversation. Use the Codex sandbox and review command approvals;
+do not use unrestricted permissions. GitHub credentials are optional.
+
+OpenAI's [CLI reference](https://learn.chatgpt.com/docs/developer-commands)
+documents experimental remote-control management. You can opt in privately
+after authenticating, try `codex remote-control start` and then
+`codex remote-control pair`. If the native ChatGPT app offers a compatible
+manual-pairing field, enter the short-lived code there; do not send it through
+the controller or chat. Stop the feature with `codex remote-control stop`.
+This project does not automatically enable remote control or expose a port.
+The [current general mobile setup guide](https://learn.chatgpt.com/docs/remote-connections)
+still describes Mac/Windows hosts; headless Linux-to-phone pairing is
+experimental and has not been validated on a live instance.
+
+The **Overview** shows an estimated time until the earliest runtime limit or
+scheduled stop. Choose a 15/30/60/120 minute shutdown from the phone, or cancel
+it. The scheduled runner applies the stop on a reconciliation tick even when
+the controller is closed. This never extends the hard limits and will
+interrupt running work. Diagnostics refresh while running (RAM, load, disks
+and service health) and show when the last report arrived. The private file
+browser can filter the current folder, copy its path, and open it in VS Code
+through the existing private Tailscale origin.
+
 ## AI providers — no laptop or GitHub required
 
 With a running workspace, open **AI → Connect or edit provider**. Choose
@@ -136,9 +189,9 @@ python3 tools/publish-release.py --manifest release.json
 python3 tools/publish-release.py --manifest release.json --region eu-west-2 --bucket YOUR_RELEASE_BUCKET --key YOUR_RELEASE_KEY_ARN --publish
 ```
 
-For OpenCode or VS Code, use component `opencode` or `code-server` with
+For OpenCode, VS Code or Codex, use component `opencode`, `code-server` or `codex` with
 `tool_version` and the verified lowercase SHA-256 of the exact upstream Linux
-x64 archive. The publisher verifies all signatures and uploads content-addressed
+x64 archive (Codex uses `codex-package-x86_64-unknown-linux-musl.tar.gz` from the exact `rust-vVERSION` release). The publisher verifies all signatures and uploads content-addressed
 packages before the signed catalogue. It does not activate anything.
 
 On the phone, open **Maintenance → Check for updates**. The catalogue is
@@ -147,7 +200,7 @@ approve each signed release; manual signed-file import also remains available.
 The backend updater publishes versioned API/runner candidates, performs health
 checks and switches aliases; recovery provides rollback. Workspace tool
 updates verify the upstream archive hash, restart the tool and attempt
-rollback on failure. Compute rebuild installs bundled versions.
+rollback on failure. Compute rebuild installs bundled OpenCode/VS Code versions; Codex preserves the verified selection in the persistent home. New Codex versions are selected atomically for new CLI sessions; the current running CLI/daemon may need to exit or restart to use them. A prior signed Codex release can reselect its retained package.
 
 Infrastructure packages currently manage log retention and default API
 rate/burst on fixed existing resources. They check for drift before changes

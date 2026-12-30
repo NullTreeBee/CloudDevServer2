@@ -25,7 +25,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--key",required=True)
     parser.add_argument("--version",required=True)
-    parser.add_argument("--component",required=True,choices=["api","runner","opencode","code-server"])
+    parser.add_argument("--component",required=True,choices=["api","runner","opencode","code-server","codex"])
     parser.add_argument("--tool-version")
     parser.add_argument("--sha256",help="Verified upstream Linux x64 archive SHA-256 (tool releases)")
     parser.add_argument("--output",required=True)

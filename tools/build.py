@@ -179,7 +179,13 @@ def template():
             "mainSteps":[{"action":"aws:runShellScript","name":"pair","inputs":{"timeoutSeconds":"300","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_JobId\"; printf %s '"+pair_source+"' | base64 -d > /run/clouddev2-pair.py; "
                     "trap 'rm -f /run/clouddev2-pair.py' EXIT; python3 -I /run/clouddev2-pair.py '${InstallationId}' \"$SSM_JobId\" '${AWS::Region}'") ]}}]}})
-    tool_source=base64.b64encode(((ROOT/"clouddev"/"releases.py").read_text()+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
+    codex_source=(ROOT/"cloud-init"/"codex_setup.py").read_text()
+    codex_encoded=base64.b64encode(codex_source.encode()).decode()
+    r["CodexDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
+        "Content":{"schemaVersion":"2.2","description":"Install the pinned, checksum-verified Codex CLI as the developer",
+            "mainSteps":[{"action":"aws:runShellScript","name":"codexSetup","inputs":{"timeoutSeconds":"600","runCommand":[
+                "set -eu; mountpoint -q /srv/dev; id dev >/dev/null; printf %s '"+codex_encoded+"' | base64 -d | runuser -u dev -- env HOME=/srv/dev/home AWS_EC2_METADATA_DISABLED=true python3 -I -"]}}]}})
+    tool_source=base64.b64encode(((ROOT/"clouddev"/"releases.py").read_text()+"\nCODEX_SOURCE="+repr(codex_source)+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
     r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
         "Content":{"schemaVersion":"2.2","description":"Install one verified, signed workspace tool release",
             "parameters":{"Digest":{"type":"String","allowedPattern":"[0-9a-f]{64}","interpolationType":"ENV_VAR"}},
@@ -225,7 +231,7 @@ def template():
            "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_KEY":get("ReleaseKey","Arn")}
     worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
-                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,policy("kms:GetPublicKey",get("ReleaseKey","Arn")),
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
         policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
@@ -245,7 +251,7 @@ def template():
         policy("ec2:CreateSnapshot", arn("ec2","snapshot/*"), requested),
         policy("iam:PassRole", get("InstanceRole", "Arn"), {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}),
         policy("ssm:DescribeInstanceInformation", "*", region),
-        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}")]),
+        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}"),arn("ssm","document/${CodexDocument}")]),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
         policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage]),
         policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])

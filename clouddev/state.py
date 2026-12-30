@@ -10,10 +10,10 @@ import re
 from datetime import datetime, timezone
 
 # Actions available in the first independently deployable management plane.
-ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","discover-models"})
+ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","discover-models","install-codex","schedule-stop","cancel-scheduled-stop"})
 MUTATIONS = frozenset(ACTIONS)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
-APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure"})
+APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","install-codex"})
 
 
 def utc_now():
@@ -106,7 +106,15 @@ def new_request(state, action, job_id, actor, proposed, now):
             raise ValueError("Select a listed retained resource")
         if field=="volume_id" and proposed[field]==state.get("volume_id"):
             raise ValueError("Cannot delete active workspace volume")
-    elif action=="diagnose":
+    elif action=="schedule-stop":
+        if not state["instance_id"] or state.get("power")!="running":
+            raise ValueError("Start the workspace before scheduling a stop")
+        if not isinstance(proposed,dict) or set(proposed)!={"minutes"} or type(proposed["minutes"]) is not int or not 5<=proposed["minutes"]<=120:
+            raise ValueError("Choose a stop delay from 5 to 120 minutes")
+    elif action=="cancel-scheduled-stop":
+        if proposed is not None or not state.get("stop_at"):
+            raise ValueError("No scheduled stop to cancel")
+    elif action in {"diagnose","install-codex"}:
         if not state["instance_id"] or state.get("power")!="running" or proposed is not None:
             raise ValueError("A running workspace is required")
     elif action == "restore":
@@ -120,7 +128,7 @@ def new_request(state, action, job_id, actor, proposed, now):
             raise ValueError("Invalid verified release")
         if action=="update-backend" and proposed["component"] not in {"api","runner"}:
             raise ValueError("Invalid backend component")
-        if action=="update-tool" and (not state["instance_id"] or state.get("power")!="running" or proposed["tool"] not in {"opencode","code-server"}):
+        if action=="update-tool" and (not state["instance_id"] or state.get("power")!="running" or proposed["tool"] not in {"opencode","code-server","codex"}):
             raise ValueError("A running workspace is required")
     elif action=="rollback-backend":
         if not isinstance(proposed,dict) or set(proposed)!={"component","version"} or proposed["component"] not in {"api","runner"} or proposed["version"] not in state.get("backend_history",{}).get(proposed["component"],[]):

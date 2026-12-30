@@ -30,4 +30,24 @@ try:
                         safe[name]={k:row[k] for k in fields}
                 services["ai_usage"]={"month":month,"providers":safe}
 except (OSError,ValueError,TypeError,AttributeError):pass
+# Fixed non-secret machine telemetry. No process names, paths or CLI credentials.
+try:
+    memory={}
+    with open("/proc/meminfo") as stream:
+        for line in stream:
+            field,value=line.split(":",1)
+            if field in {"MemTotal","MemAvailable"}:memory[field]=int(value.split()[0])
+    services["memory_used_percent"]=round(100*(memory["MemTotal"]-memory["MemAvailable"])/memory["MemTotal"])
+    services["memory_total_mib"]=round(memory["MemTotal"]/1024)
+    services["cpu_count"]=os.cpu_count() or 1
+    services["load_1m"]=round(os.getloadavg()[0],2)
+except (OSError,ValueError,KeyError,ZeroDivisionError):pass
+# Execute the dev-owned CLI only as dev; print just a validated version.
+try:
+    output=subprocess.check_output(["runuser","-u","dev","--","env","HOME=/srv/dev/home","AWS_EC2_METADATA_DISABLED=true",
+        "/srv/dev/home/.local/bin/codex","--version"],text=True,stderr=subprocess.DEVNULL,timeout=8).strip()
+    import re
+    match=re.fullmatch(r"(?:codex-cli |codex )?([0-9]+\.[0-9]+\.[0-9]+)",output)
+    if match:services["codex_version"]=match[1]
+except (OSError,subprocess.SubprocessError):pass
 print(json.dumps(services))

@@ -11,7 +11,7 @@ import io
 import json
 import re
 import tarfile
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 INSTALLATION_TAG = "CloudDevServer2"
@@ -253,6 +253,21 @@ class Workspace:
             Parameters={"JobId":[job_id],"Settings":[encoded]},TimeoutSeconds=600,Comment="CloudDevServer2 AI provider configuration")
         return None,command["Command"]["CommandId"]
 
+    def install_codex(self,instance_id,command_id=None):
+        if command_id:
+            try:invocation=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+            except Exception as exc:
+                if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
+                raise
+            if invocation["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
+            output=invocation.get("StandardOutputContent","").strip()
+            if invocation["Status"]=="Success" and re.fullmatch(r"codex [0-9]+\.[0-9]+\.[0-9]+",output):
+                return output.split()[1],command_id
+            return False,command_id
+        result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["CODEX_DOCUMENT"],
+            TimeoutSeconds=600,Comment="CloudDevServer2 verified Codex setup")
+        return None,result["Command"]["CommandId"]
+
     def diagnostics(self,instance_id,command_id=None):
         if not command_id:
             result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["DIAGNOSTICS_DOCUMENT"],
@@ -278,6 +293,13 @@ class Workspace:
                 if type(data.get(name)) is int and 0<=data[name]<=100:
                     safe[name]=data[name]
             if len(safe)!=8:return False,command_id
+            for name,low,high in (("memory_used_percent",0,100),("memory_total_mib",1,10485760),("cpu_count",1,4096)):
+                value=data.get(name)
+                if type(value) is int and low<=value<=high:safe[name]=value
+            load=data.get("load_1m")
+            if type(load) in (float,int) and 0<=load<=100000:safe["load_1m"]=load
+            version=data.get("codex_version")
+            if isinstance(version,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):safe["codex_version"]=version
             if isinstance(data.get("ai_usage"),dict):
                 from clouddev.providers import PROVIDERS
                 usage=data["ai_usage"];rows=usage.get("providers",{})
@@ -348,6 +370,7 @@ def step(state, workspace, now):
         out["session_start"] = iso(now)
     if not running:
         out["session_start"] = None
+        out.pop("stop_at",None)
     session = (now - datetime.fromisoformat(out["session_start"])).total_seconds() if out.get("session_start") else 0
     limit = out["runtime_seconds"] >= config["monthly_runtime_hours"] * 3600
     if out.get("stop_requested"):
@@ -357,28 +380,32 @@ def step(state, workspace, now):
             return out
         if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
             return out
-        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool"}:
+        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","schedule-stop","cancel-scheduled-stop"}:
             active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
                 step="emergency-stop",error="Stopped at operator request")
         out.pop("stop_requested",None)
+        out.pop("stop_at",None)
         return out
-    if iid and power in {"running", "pending"} and (limit or session >= config["max_session_hours"] * 3600):
+    scheduled=bool(out.get("stop_at") and now>=datetime.fromisoformat(out["stop_at"]))
+    if iid and power in {"running", "pending"} and (limit or session >= config["max_session_hours"] * 3600 or scheduled):
         workspace.ec2.stop_instances(InstanceIds=[iid])
         out["power"] = "stopping"
+        out.pop("stop_at",None)
         if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
-            active(out).update(status="failed", step="runtime-limit", error="Runtime allowance reached")
+            active(out).update(status="failed", step="scheduled-stop" if scheduled else "runtime-limit", error="Scheduled stop reached" if scheduled else "Runtime allowance reached")
         return out
     job = active(out)
     if not job:
         out=schedule_backup(out,now)
-        if not active(out) and iid and power=="running" and out.get("ai",{}).get("providers"):
-            last=out.get("diagnostic_at")
+        if not active(out) and iid and power=="running" and workspace.env.get("DIAGNOSTICS_DOCUMENT"):
+            last=out.get("diagnostic_attempt_at") or out.get("diagnostic_at")
             if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=300:
                 result,command=workspace.diagnostics(iid,out.get("diagnostic_command"))
                 if result is None:out["diagnostic_command"]=command
                 else:
-                    out.pop("diagnostic_command",None);out["diagnostic_at"]=iso(now)
+                    out.pop("diagnostic_command",None);out["diagnostic_attempt_at"]=iso(now)
                     if isinstance(result,dict):
+                        out["diagnostic_at"]=iso(now)
                         out["ai_usage"]=result.pop("ai_usage",None)
                         out["diagnostics"]=result
         return out
@@ -429,10 +456,21 @@ def step(state, workspace, now):
             if not workspace.attach(iid):
                 job["step"] = "attaching-storage"
             elif power == "running":
-                health, command = ("ready",job.get("health_command")) if job.get("provider_command") else workspace.health(iid, job.get("health_command"))
+                health, command = ("ready",job.get("health_command")) if job.get("provider_command") or job.get("codex_command") or job.get("codex_finished") else workspace.health(iid, job.get("health_command"))
                 job["health_command"] = command
                 job["step"] = "initializing-tools"
                 if health == "ready" or job.get("provider_command"):
+                    # Optional tool setup is a separate fixed SSM operation,
+                    # so failure never makes OpenCode/VS Code inaccessible.
+                    if workspace.env.get("CODEX_DOCUMENT") and not job.get("codex_finished"):
+                        result,command=workspace.install_codex(iid,job.get("codex_command"))
+                        job.update(codex_command=command,step="installing-codex")
+                        if result is None:return out
+                        job["codex_finished"]=True
+                        if result is False:out["codex_setup_error"]="Codex unavailable; retry from Workspace."
+                        else:
+                            out.setdefault("tool_versions",{})["codex"]=result
+                            out.pop("codex_setup_error",None)
                     if out.get("ai",{}).get("providers"):
                         success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
                         job.update(provider_command=command,step="restoring-ai-settings")
@@ -453,7 +491,16 @@ def step(state, workspace, now):
             job["step"] = "starting"
         elif power == "running":
             done("Workspace running")
+    elif action=="schedule-stop":
+        if power!="running":fail("Workspace must be running")
+        else:
+            out["stop_at"]=iso(now+timedelta(minutes=job["proposed"]["minutes"]))
+            done("Automatic stop scheduled")
+    elif action=="cancel-scheduled-stop":
+        out.pop("stop_at",None)
+        done("Scheduled stop cancelled")
     elif action == "stop":
+        out.pop("stop_at",None)
         if not iid or power == "stopped":
             done("Workspace stopped")
         elif power in {"pending", "running"}:
@@ -495,6 +542,10 @@ def step(state, workspace, now):
             out.pop("tailnet_dns", None)
             out.pop("tool_versions",None)
             out.pop("diagnostics",None)
+            out.pop("diagnostic_at",None)
+            out.pop("diagnostic_attempt_at",None)
+            out.pop("diagnostic_command",None)
+            out.pop("codex_setup_error",None)
             done("Compute destroyed; workspace disk retained")
         elif power == "stopped":
             # Backup and disk retention precede disabling termination protection.
@@ -599,6 +650,18 @@ def step(state, workspace, now):
                 out["diagnostics"]=result
                 out["diagnostic_at"]=iso(now)
                 done("Workspace health updated")
+    elif action=="install-codex":
+        if power!="running":fail("Workspace must remain running")
+        else:
+            result,command=workspace.install_codex(iid,job.get("command_id"))
+            job.update(command_id=command,step="installing-codex")
+            if result is False:
+                out["codex_setup_error"]="Codex unavailable; retry from Workspace."
+                fail("Codex setup failed; existing tools are unchanged")
+            elif isinstance(result,str):
+                out.setdefault("tool_versions",{})["codex"]=result
+                out.pop("codex_setup_error",None)
+                done("Codex ready; sign in privately over SSH or VS Code")
     elif action=="update-tool":
         if power!="running":
             fail("Workspace must remain running for a tool update")
@@ -608,6 +671,7 @@ def step(state, workspace, now):
             job.update(command_id=command,step="updating-tool")
             if status is True:
                 out.setdefault("tool_versions",{})[proposal["tool"]]=proposal["tool_version"]
+                if proposal["tool"]=="codex":out.pop("codex_setup_error",None)
                 done("Tool updated and service restarted")
             elif status is False:
                 fail("Tool update failed; previous service retained where possible")
