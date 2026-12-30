@@ -44,13 +44,13 @@ def body_object(event):
 
 def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None):
     from clouddev.config import WorkspaceConfig
-    from clouddev.state import new_request, approve, cancel
+    from clouddev.state import new_request, approve, cancel, request_stop, active
     from clouddev.store import Conflict
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = event.get("rawPath")
     try:
         data = {} if path == "/api/release" or method=="GET" else body_object(event)
-        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop")) and path!="/api/cancel"
+        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop")) and path not in {"/api/cancel","/api/stop-now"}
         actor = actor_from_event(event, client_id, recent=recent, now=now.timestamp())
         state = store.read(default)
         if method == "GET" and path == "/api/status":
@@ -124,10 +124,19 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             updated = approve(state, data.get("id"), data.get("digest"), actor, data.get("confirm"), now)
             store.write(state, updated)
             return error_response(202, {"accepted": True})
+        if path == "/api/stop-now":
+            if data:
+                raise ValueError("Unexpected stop parameters")
+            store.write(state,request_stop(state,actor,now))
+            return error_response(202,{"accepted":True})
         if path == "/api/cancel":
             if set(data) != {"id"}:
                 raise ValueError("Invalid cancellation")
+            pending=active(state)
             store.write(state, cancel(state, data["id"]))
+            if pending and pending["action"]=="pair-tailscale" and secure_parameters:
+                try:secure_parameters.delete_parameter(Name=f"/clouddev2/{installation}/pair/{pending['id']}")
+                except Exception:pass
             return error_response(202, {"accepted": True})
         return error_response(404, {"error": "Not found"})
     except PermissionError as exc:

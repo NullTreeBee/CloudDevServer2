@@ -57,7 +57,7 @@ destruction. Budgets and AWS telemetry may be delayed.
 
 ## Backups and recovery
 
-Stop compute before requesting a consistent snapshot. Destroy compute takes
+Stop compute before requesting a consistent snapshot. Optional scheduled backups are disabled by default; set an interval of at least 24 hours and a snapshot-count pause limit in Settings. The scheduler only snapshots a stopped workspace and never deletes old snapshots or starts an instance. Existing snapshots remain billable. Emergency stop queues a stop during an active provisioning or power operation; it takes effect on the next runner tick. Destroy compute takes
 a required snapshot, detaches the workspace disk and retains the controller,
 database, budget settings and workspace disk. Root-disk content outside the
 workspace is lost. Restore requires no existing compute, creates a new

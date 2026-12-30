@@ -41,13 +41,13 @@ they are not silently granted through the controller.
 - [x] API authorization, conditional job approvals, AWS-native typed runner
   with provisioning, power control, configuration and budget updates.
 - [x] Private Tailscale enrollment, V1 workspace bootstrap port, SSH instructions.
-- [x] Snapshot / compute teardown / restore, signed UI updates and rollback,
+- [x] Snapshot / scheduled backup / compute teardown / restore, signed UI updates and rollback,
   optional CLI, runtime and usage display.
 - [ ] Live isolated AWS deployment and IAM validation.
 - [ ] Real iPhone/browser and Tailscale end-to-end acceptance.
 - [ ] Controller-based backend and infrastructure template upgrades with a
   separately scoped, signed release engine and exact change-set approval.
-- [ ] Signed workspace-tool release updates, automated backup scheduling,
+- [ ] Signed workspace-tool release updates,
   configurable enforced agent concurrency, private file browser, automated
   reconciliation/rollback after failures, full phone-only production lifecycle.
 

@@ -227,7 +227,7 @@ def template():
     for idx,path in enumerate(sorted(assets.keys() | {"/config.json","/recovery","/recovery/app.js","/recovery/style.css","/recovery/manifest.webmanifest"})):
         r["StaticRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":"GET "+path,"Target":sub("integrations/${StaticIntegration}")})
-    for idx,(method,path) in enumerate((("GET","status"),("GET","usage"),("POST","jobs"),("POST","approve"),("POST","cancel"),("POST","pair"),("POST","release"))):
+    for idx,(method,path) in enumerate((("GET","status"),("GET","usage"),("POST","jobs"),("POST","approve"),("POST","cancel"),("POST","pair"),("POST","release"),("POST","stop-now"))):
         r["ApiRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":method+" /api/"+path,"Target":sub("integrations/${ApiIntegration}"),
             "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})

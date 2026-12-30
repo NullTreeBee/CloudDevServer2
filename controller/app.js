@@ -11,7 +11,7 @@ async function signIn() {
   sessionStorage.setItem(oauthKey,JSON.stringify({verifier,state}));
   const hash=base64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
   const query=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid",redirect_uri:redirect,
-    code_challenge:hash,code_challenge_method:"S256",state,prompt:"login"});
+    code_challenge:hash,code_challenge_method:"S256",state});
   location.assign(config.authOrigin+"/oauth2/authorize?"+query);
 }
 async function exchange() {
@@ -76,7 +76,7 @@ const fields=[
  ["root_gb","Root disk (GiB)","number",20,16384],["workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
  ["max_session_hours","Session limit (hours)","number",1,24],["monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
  ["monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["ergo_monthly_budget_usd","Ergo alert (USD)","number",1,100000],
- ["enable_ergo","Enable Ergo (if authorized at install)","checkbox"]
+ ["enable_ergo","Enable Ergo (if authorized at install)","checkbox"],["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30]
 ];
 let renderedConfigRevision=null;
 function renderConfig(){
@@ -118,6 +118,8 @@ function render(){
     }
     links.append(element("p","SSH: dev@"+state.tailnet_dns+" · port 22"));
   }
+  $("stop-now").hidden=!(!!live&&["running","pending","stopping"].includes(power)||live?.action==="install");
+  $("stop-now").disabled=!!state.stop_requested;
   $("rollback-controller").disabled=!!live||!state.controller_history?.length;
   $("controller-version").textContent=state.controller_release==="builtin"||!state.controller_release?"Built-in controller":state.controller_release.slice(0,12);
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
@@ -143,11 +145,12 @@ async function refresh() {
   catch(e){if(token){$("connection").textContent="Offline";if(!state)login(e.message);else notice(e.message);}}
   finally{updating=false;}
 }
-async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=signIn;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
+async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
 document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.dataset.action));
 $("release-form").onsubmit=async e=>{e.preventDefault();const file=$("release-file").files[0];if(!file||file.size>250000){notice("Choose a signed controller release under 250 KB.");return;}try{const bundle=JSON.parse(await file.text());await mutate("release",{id:crypto.randomUUID(),bundle});}catch(e){notice("Invalid release file.");}};
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
+$("stop-now").onclick=()=>mutate("stop-now",{});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};
 document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");});
 try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}

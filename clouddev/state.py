@@ -58,8 +58,8 @@ def new_request(state, action, job_id, actor, proposed, now):
         if prior["action"] == action and prior["actor"] == actor and prior["proposed"] == proposed:
             return state, prior
         raise ValueError("Request ID already used")
-    if active(state):
-        raise ValueError("Another operation is active")
+    if active(state) or state.get("stop_requested"):
+        raise ValueError("Another operation or emergency stop is active")
     if action == "install" and state["instance_id"]:
         raise ValueError("A workspace already exists")
     if action in {"start", "stop", "destroy-workspace", "backup", "pair-tailscale"} and not state["instance_id"]:
@@ -160,4 +160,29 @@ def meter(state, now, running):
         out["runtime_seconds"] = 0
     out["runtime_month"] = month
     out["runtime_start"] = iso(now) if running else None
+    return out
+
+def request_stop(state, actor, now):
+    out = copy.deepcopy(state)
+    out["stop_requested"] = {"by": actor, "at": iso(now)}
+    return out
+
+
+def schedule_backup(state, now):
+    """Explicit opt-in policy. Never auto-delete snapshots or start compute."""
+    if active(state) or state.get("stop_requested") or not state.get("instance_id") or state.get("power")!="stopped":
+        return state
+    period=state["config"].get("backup_interval_hours",0)
+    if not period or len(state["snapshots"])>=state["config"].get("backup_limit",7):
+        return state
+    previous=state.get("last_backup")
+    if previous and (now-datetime.fromisoformat(previous)).total_seconds()<period*3600:
+        return state
+    # Stable bucket ID prevents duplicate requests in the same interval.
+    job_id="auto-backup-"+str(int(now.timestamp())//(period*3600))
+    if find_job(state,job_id):
+        return state
+    out,job=new_request(state,"backup",job_id,"backup-policy",None,now)
+    out=approve(out,job_id,job["plan_digest"],"backup-policy",False,now)
+    active(out)["scheduled"]=True
     return out

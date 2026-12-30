@@ -14,7 +14,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
 - Independent HTTPS, installable browser controller with Cognito MFA, no public
   registration and administrator-only management API.
 - Durable jobs, configuration revisions, reviewed plan summaries and progress
-  after the phone disconnects.
+  after the phone disconnects. Emergency stop remains available during provisioning.
 - On-demand EC2 provisioning, power control, encrypted persistent workspace
   storage, storage growth and instance-type configuration. Bootstrap reuses V1
   OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls.
@@ -22,7 +22,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   instructions. No public EC2 ingress.
 - Monthly/session runtime protection, cost alert budgets, and model usage
   telemetry where AWS publishes the corresponding metrics.
-- Backup, compute-only destruction with required completed snapshot, restore to
+- Manual and optional scheduled backups, compute-only destruction with required completed snapshot, restore to
   a new encrypted volume, and controller UI release import/rollback with a
   pinned publisher signature and built-in recovery view.
 - Optional CLI using the same API and short-lived Cognito tokens.
@@ -62,7 +62,7 @@ so this test has not passed yet.
 
 See [architecture and roadmap](docs/architecture.md) for current boundaries,
 remaining work and acceptance gates. Backend/Lambda/IAM infrastructure release
-updates, automated snapshot scheduling, automatic tool-version upgrades and a
+updates, automatic tool-version upgrades and a
 complete file explorer are not yet implemented in the controller. The
 controller-shell signed update is not a general infrastructure updater.
 

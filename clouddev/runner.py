@@ -209,7 +209,7 @@ class Workspace:
 
 def step(state, workspace, now):
     """One bounded reconciliation step. May perform at most a few AWS calls."""
-    from clouddev.state import active, meter, iso, checksum
+    from clouddev.state import active, meter, iso, checksum, schedule_backup
     out = copy.deepcopy(state)
     instance = workspace.owned_instances()
     iid = instance["InstanceId"] if instance else None
@@ -232,6 +232,18 @@ def step(state, workspace, now):
         out["session_start"] = None
     session = (now - datetime.fromisoformat(out["session_start"])).total_seconds() if out.get("session_start") else 0
     limit = out["runtime_seconds"] >= config["monthly_runtime_hours"] * 3600
+    if out.get("stop_requested"):
+        if iid and power in {"running","pending"}:
+            workspace.ec2.stop_instances(InstanceIds=[iid])
+            out["power"]="stopping"
+            return out
+        if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
+            return out
+        if job and job["action"] in {"install","start","pair-tailscale","stop"}:
+            active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
+                step="emergency-stop",error="Stopped at operator request")
+        out.pop("stop_requested",None)
+        return out
     if iid and power in {"running", "pending"} and (limit or session >= config["max_session_hours"] * 3600):
         workspace.ec2.stop_instances(InstanceIds=[iid])
         out["power"] = "stopping"
@@ -240,7 +252,7 @@ def step(state, workspace, now):
         return out
     job = active(out)
     if not job:
-        return out
+        return schedule_backup(out,now)
     if job["status"] == "awaiting-approval":
         if (now - datetime.fromisoformat(job["created"])).total_seconds() > 1800:
             job.update(status="cancelled", step="plan-expired")
@@ -331,6 +343,7 @@ def step(state, workspace, now):
             if snap["State"] == "completed":
                 if snap["SnapshotId"] not in out["snapshots"]:
                     out["snapshots"] = ([snap["SnapshotId"]] + out["snapshots"])[:50]
+                out["last_backup"]=iso(now)
                 done("Backup completed")
             elif snap["State"] == "error":
                 fail("Snapshot failed")

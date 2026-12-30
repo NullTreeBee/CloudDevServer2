@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 from clouddev.api import route, actor_from_event
 from clouddev.config import WorkspaceConfig
-from clouddev.state import initial_state, new_request, approve, active, meter
+from clouddev.state import initial_state, new_request, approve, active, meter, request_stop, schedule_backup
 from clouddev.runner import step, user_data
 from clouddev.releases import validate_release, FILES
 from clouddev.store import DynamoStore, Conflict
@@ -105,6 +105,16 @@ class StateTests(unittest.TestCase):
         s=meter(s,NOW+timedelta(days=3),True)
         self.assertEqual(s["runtime_seconds"],0)
 
+    def test_scheduled_backup_opt_in_only_when_stopped(self):
+        s=state();s["instance_id"]="i-test";s["power"]="stopped"
+        self.assertIsNone(active(schedule_backup(s,NOW)))
+        s["config"]["backup_interval_hours"]=24
+        self.assertEqual(active(schedule_backup(s,NOW))["status"],"queued")
+        s["power"]="running"
+        self.assertIsNone(active(schedule_backup(s,NOW)))
+        s["power"]="stopped";s["snapshots"]=["snap"+str(i) for i in range(7)]
+        self.assertIsNone(active(schedule_backup(s,NOW)))
+
     def test_store_uses_conditional_revision(self):
         client=Mock();client.get_item.return_value={}
         st=DynamoStore(client,"table","abc12345")
@@ -167,6 +177,15 @@ class RunnerTests(unittest.TestCase):
         ws.ec2.stop_instances.assert_called_once_with(InstanceIds=["i-test"])
         self.assertEqual(result["power"],"stopping")
 
+    def test_emergency_stop_while_job_active(self):
+        s=state();s["instance_id"]="i-test";ws=self.workspace({"InstanceId":"i-test","State":{"Name":"running"}})
+        s,j=new_request(s,"stop",ID,"admin",None,NOW)
+        s=request_stop(s,"admin",NOW)
+        s=step(s,ws,NOW);ws.ec2.stop_instances.assert_called_once_with(InstanceIds=["i-test"])
+        ws.owned_instances.return_value={"InstanceId":"i-test","State":{"Name":"stopped"}}
+        s=step(s,ws,NOW+timedelta(minutes=1))
+        self.assertIsNone(active(s));self.assertNotIn("stop_requested",s)
+
     def test_restore_retains_previous_volume(self):
         s=state();s["snapshots"]=["snap-a"];ws=self.workspace()
         s=step(self.approved(s,"restore",{"snapshot_id":"snap-a"}),ws,NOW)
@@ -204,6 +223,10 @@ class BuildTests(unittest.TestCase):
             if resource["Type"]=="AWS::ApiGatewayV2::Route" and "/api/" in p["RouteKey"]:
                 self.assertEqual(p["AuthorizationType"],"JWT")
         self.assertLess(len(json.dumps(self.template).encode()),1024*1024)
+
+    def test_committed_installer_matches_source(self):
+        expected=json.dumps(self.builder.template(),sort_keys=True,separators=(",",":")).encode()
+        self.assertEqual((ROOT/"installer"/"clouddev2-bootstrap.json").read_bytes(),expected)
 
     def test_bundles_execute_and_load_entrypoints(self):
         # Each bundle is self-contained alongside the AWS runtime's boto3. Compile

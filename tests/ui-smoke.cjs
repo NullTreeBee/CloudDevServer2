@@ -3,7 +3,7 @@ const {chromium}=require("playwright");
 const http=require("node:http"),fs=require("node:fs"),path=require("node:path");
 const assert=require("node:assert/strict");
 const root=path.join(__dirname,"..","controller");
-const config={region:"eu-west-2",bedrock_region:"eu-west-2",instance_type:"m7i-flex.large",root_gb:24,workspace_gb:40,max_session_hours:2,monthly_runtime_hours:60,monthly_budget_usd:25,ergo_monthly_budget_usd:8,enable_ergo:false,agent_concurrency:1};
+const config={region:"eu-west-2",bedrock_region:"eu-west-2",instance_type:"m7i-flex.large",root_gb:24,workspace_gb:40,max_session_hours:2,monthly_runtime_hours:60,monthly_budget_usd:25,ergo_monthly_budget_usd:8,enable_ergo:false,agent_concurrency:1,backup_interval_hours:0,backup_limit:7};
 let state={revision:1,config_revision:0,config,power:"stopped",instance_id:"i-test",runtime_seconds:3600,snapshots:["snap-example"],jobs:[],tailnet_dns:"example.tail123.ts.net"};
 const calls=[];
 const server=http.createServer(async(req,res)=>{

@@ -26,6 +26,8 @@ class WorkspaceConfig:
     bedrock_region: str = "eu-west-2"
     ergo_monthly_budget_usd: int = 8
     agent_concurrency: int = 1
+    backup_interval_hours: int = 0
+    backup_limit: int = 7
 
     def __post_init__(self):
         for name in ("region", "bedrock_region"):
@@ -47,6 +49,10 @@ class WorkspaceConfig:
         if type(self.enable_ergo) is not bool:
             raise ValueError("enable_ergo must be a boolean")
         whole("agent_concurrency", self.agent_concurrency, 1, 8)
+        whole("backup_interval_hours", self.backup_interval_hours, 0, 168)
+        if 0 < self.backup_interval_hours < 24:
+            raise ValueError("Scheduled backups must be at least 24 hours apart")
+        whole("backup_limit", self.backup_limit, 1, 30)
 
     @classmethod
     def from_dict(cls, value):
