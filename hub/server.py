@@ -20,7 +20,7 @@ from github_login import GitHubLogin
 HOME=Path(os.environ.get("HOME","/srv/dev/home"))
 PROJECTS=Projects(files.ROOT)
 STATE=HOME/".local/share/clouddev2/hub"
-AGENTS=AgentManager(PROJECTS,STATE)
+AGENTS=AgentManager(PROJECTS,STATE,max_active=int(os.environ.get("CLOUDDEV2_AGENT_LIMIT","1")))
 PREVIEWS=Previews(PROJECTS)
 GITHUB=GitHubLogin(PROJECTS.root)
 LOCK=threading.RLock()

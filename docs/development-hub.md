@@ -154,3 +154,39 @@ by the sandbox restrictions of the test host. The pinned workspace package
 certificates/ACLs, SNS email and actual iPhone browser behavior still require
 acceptance on a disposable V2 installation. Never disable the Codex sandbox
 just to make a test pass.
+
+## Phone settings: optional services and cost controls
+
+Open **Settings** while the workspace is stopped. Settings are reviewed and saved before they
+are applied. Use the controller to start the workspace afterwards. The start job reports
+whether the fixed service reconciliation succeeded; it does not mark requested settings as
+applied until SSM confirms success. It preserves the workspace disk, tools, user projects and
+history. The VS Code browser service, rootless Docker and expanded Development Hub can be
+disabled independently. OpenCode, lightweight Files, SSH, Tailscale, SSM and the hard
+runtime guard are deliberately not switchable. Hub agent concurrency (1–8) is enforced in
+the browser hub, not in independently launched terminal agents. Codex automatic installation
+can be skipped on a fresh workspace; manual terminal installation and the retry operation
+are still possible. The preset does not uninstall existing Codex or remove any credentials.
+
+The lightweight preset pauses optional services, automatic model/health telemetry and price
+comparisons. It retains all storage, hard session limits, alert limits and configured backup
+policy. Idle stop and email completion alerts require their corresponding diagnostics and hub
+features, and the preset turns them off. Manual health checks remain available. AWS price
+lookups can be disabled independently; an hourly price override avoids the primary lookup.
+Sizing history and alternative prices are cleared when the relevant settings change.
+
+Settings also show the active installation, region, private connection URLs, reported AWS
+budget actuals and estimated compute and selected-disk storage charges. The regional gp3
+rate must be entered explicitly before a storage estimate is shown; for example, enter 93
+for a quoted rate of USD 0.093 per GiB-month. The estimate is not a current bill or a hard cap.
+Root storage is counted only when compute exists; retained volumes, snapshots, extra IOPS,
+IPv4, management requests/logs, release signing, transfer, taxes and separate AI invoices
+can add charges.
+
+This adds a fixed SSM document and requires a reviewed management-stack update for an
+existing V2 install. Update the Development Hub bundle on the workspace as well to enforce
+the new browser agent limit. If service reconciliation is interrupted or reports failure,
+check Activity and diagnostics; save work and stop before starting again. Do not assume
+that requested flags describe the actual running services. An existing busy or uncertain
+hub is not restarted automatically. A service configuration change never grants new public
+inbound access. The native systemd and hub permissions are unchanged. V1 is unaffected.

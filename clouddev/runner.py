@@ -285,6 +285,24 @@ class Workspace:
             return output.split()[1],command_id
         return False,command_id
 
+    def ssm_online(self,instance_id):
+        infos=self.ssm.describe_instance_information(Filters=[{"Key":"InstanceIds","Values":[instance_id]}])
+        return any(x.get("PingStatus")=="Online" for x in infos["InstanceInformationList"])
+
+    def apply_features(self,instance_id,features,command_id=None):
+        if command_id:
+            try:invocation=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+            except Exception as exc:
+                if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
+                raise
+            if invocation["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
+            return invocation["Status"]=="Success" and invocation.get("StandardOutputContent","").strip()=="ready",command_id
+        if not self.ssm_online(instance_id):return None,None
+        encoded=base64.b64encode(json.dumps(features,separators=(",",":")).encode()).decode()
+        response=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["FEATURES_DOCUMENT"],
+            Parameters={"Settings":[encoded]},TimeoutSeconds=180,Comment="CloudDevServer2 optional service settings")
+        return None,response["Command"]["CommandId"]
+
     def request_idle_stop(self,instance_id):
         return self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["IDLE_DOCUMENT"],
             TimeoutSeconds=60,Comment="Recheck workspace inactivity before optional stop")
@@ -403,6 +421,7 @@ class Workspace:
 def step(state, workspace, now):
     """One bounded reconciliation step. May perform at most a few AWS calls."""
     from clouddev.state import active, meter, iso, checksum, schedule_backup
+    from clouddev.config import service_features
     out = copy.deepcopy(state)
     instance = workspace.owned_instances()
     iid = instance["InstanceId"] if instance else None
@@ -452,25 +471,28 @@ def step(state, workspace, now):
     if job:out.pop("idle_since",None)
     if not job:
         out=schedule_backup(out,now)
-        if not active(out) and workspace.env.get("PRICE_LOOKUP")=="true":
+        if not active(out) and workspace.env.get("PRICE_LOOKUP")=="true" and config.get("enable_price_lookup",True):
             last=out.get("compute_price_checked_at")
             identity=config["region"]+"/"+config["instance_type"]
             if not last or out.get("compute_price_identity")!=identity or (now-datetime.fromisoformat(last)).total_seconds()>=86400:
                 out["compute_price_checked_at"]=iso(now);out["compute_price_identity"]=identity
                 out.pop("compute_price_usd",None);out.pop("compute_alternatives",None)
                 try:
-                    price=workspace.hourly_price(config["region"],config["instance_type"])
-                    if price is not None:out["compute_price_usd"]=price
+                    if not config.get("hourly_compute_cents"):
+                        price=workspace.hourly_price(config["region"],config["instance_type"])
+                        if price is not None:out["compute_price_usd"]=price
                     candidates={}
-                    for size in ("t3a.medium","t3a.large","t3.medium","t3.large"):
-                        if size!=config["instance_type"]:
-                            value=workspace.hourly_price(config["region"],size)
-                            if value is not None:candidates[size]=value
+                    if config.get("enable_sizing_advice",True):
+                        for size in ("t3a.medium","t3a.large","t3.medium","t3.large"):
+                            if size!=config["instance_type"]:
+                                value=workspace.hourly_price(config["region"],size)
+                                if value is not None:candidates[size]=value
                     out["compute_alternatives"]=candidates
                 except Exception:pass
-        if not active(out) and iid and power=="running" and workspace.env.get("DIAGNOSTICS_DOCUMENT"):
+        interval=config.get("diagnostic_interval_minutes",5)
+        if not active(out) and iid and power=="running" and workspace.env.get("DIAGNOSTICS_DOCUMENT") and (interval or out.get("diagnostic_command")):
             last=out.get("diagnostic_attempt_at") or out.get("diagnostic_at")
-            if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=300:
+            if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=interval*60:
                 result,command=workspace.diagnostics(iid,out.get("diagnostic_command"))
                 if result is None:out["diagnostic_command"]=command
                 else:
@@ -481,7 +503,7 @@ def step(state, workspace, now):
                         out["diagnostic_at"]=iso(now)
                         out["ai_usage"]=result.pop("ai_usage",None)
                         out["diagnostics"]=result
-                        if "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
+                        if config.get("enable_sizing_advice",True) and "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
                             history=out.get("sizing_samples",[])
                             history=[x for x in history if x.get("type")==config["instance_type"]][-11:]
                             history.append({"type":config["instance_type"],"memory_mib":round(result["memory_used_percent"]*result["memory_total_mib"]/100),"load":result["load_1m"]})
@@ -531,6 +553,32 @@ def step(state, workspace, now):
         job.update(status="succeeded", step=message, completed=iso(now))
     def fail(message):
         job.update(status="failed", step="failed", error=message, completed=iso(now))
+    desired_features=service_features(config)
+    prior_features=out.get("applied_service_features",service_features({}))
+    def features_pending():
+        return prior_features!=desired_features or bool(out.get("feature_reconciliation_pending"))
+    def reconcile_features():
+        if not features_pending():return True
+        if not workspace.env.get("FEATURES_DOCUMENT"):
+            fail("Update the management installer before changing optional services")
+            return False
+        # Save the need for reconciliation even when a command fails or is
+        # interrupted. Never report requested settings as confirmed live.
+        out["feature_reconciliation_pending"]=desired_features
+        result,command=workspace.apply_features(iid,desired_features,job.get("feature_command"))
+        job.update(feature_command=command,step="reconciling-optional-services")
+        if result is None:return False
+        if result is False:
+            fail("Optional services need reconciliation; stop, check health and start again")
+            return False
+        out["applied_service_features"]=desired_features
+        out.pop("feature_reconciliation_pending",None)
+        if not desired_features["enable_development_hub"]:
+            out.pop("hub_version",None)
+            out.pop("hub_setup_error",None)
+        job["features_finished"]=True
+        return True
+
     if action == "install":
         if limit:
             fail("Monthly runtime allowance reached")
@@ -551,13 +599,13 @@ def step(state, workspace, now):
             if not workspace.attach(iid):
                 job["step"] = "attaching-storage"
             elif power == "running":
-                health, command = ("ready",job.get("health_command")) if job.get("provider_command") or job.get("codex_command") or job.get("codex_finished") or job.get("hub_command") or job.get("hub_finished") else workspace.health(iid, job.get("health_command"))
+                health, command = ("ready",job.get("health_command")) if job.get("provider_command") or job.get("codex_command") or job.get("codex_finished") or job.get("hub_command") or job.get("hub_finished") or job.get("feature_command") or job.get("features_finished") else workspace.health(iid, job.get("health_command"))
                 job["health_command"] = command
                 job["step"] = "initializing-tools"
                 if health == "ready" or job.get("provider_command"):
                     # Optional tool setup is a separate fixed SSM operation,
                     # so failure never makes OpenCode/VS Code inaccessible.
-                    if workspace.env.get("CODEX_DOCUMENT") and not job.get("codex_finished"):
+                    if workspace.env.get("CODEX_DOCUMENT") and config.get("auto_install_codex",True) and not job.get("codex_finished"):
                         result,command=workspace.install_codex(iid,job.get("codex_command"))
                         job.update(codex_command=command,step="installing-codex")
                         if result is None:return out
@@ -566,7 +614,7 @@ def step(state, workspace, now):
                         else:
                             out.setdefault("tool_versions",{})["codex"]=result
                             out.pop("codex_setup_error",None)
-                    if workspace.env.get("HUB_DOCUMENT") and not job.get("hub_finished"):
+                    if workspace.env.get("HUB_DOCUMENT") and desired_features["enable_development_hub"] and not job.get("hub_finished"):
                         result,command=workspace.install_hub(iid,job.get("hub_command"))
                         job.update(hub_command=command,step="installing-hub")
                         if result is None:return out
@@ -574,6 +622,7 @@ def step(state, workspace, now):
                         if result is False:out["hub_setup_error"]="Hub unavailable; retry from Workspace."
                         else:
                             out["hub_version"]=result;out.pop("hub_setup_error",None)
+                    if not job.get("features_finished") and not reconcile_features():return out
                     if out.get("ai",{}).get("providers"):
                         success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
                         job.update(provider_command=command,step="restoring-ai-settings")
@@ -593,6 +642,18 @@ def step(state, workspace, now):
             workspace.ec2.start_instances(InstanceIds=[iid])
             job["step"] = "starting"
         elif power == "running":
+            if features_pending() and desired_features["enable_development_hub"] and (not prior_features["enable_development_hub"] or isinstance(out.get("feature_reconciliation_pending"),dict) and not out["feature_reconciliation_pending"].get("enable_development_hub",True)) and not job.get("hub_finished"):
+                if not workspace.env.get("HUB_DOCUMENT") or not workspace.env.get("FEATURES_DOCUMENT"):
+                    fail("Update the management installer before enabling the development hub");return out
+                if not job.get("hub_command") and not workspace.ssm_online(iid):return out
+                result,command=workspace.install_hub(iid,job.get("hub_command"))
+                job.update(hub_command=command,step="installing-hub")
+                if result is None:return out
+                if result is False:fail("Development hub setup deferred or failed");return out
+                out["hub_version"]=result
+                out.pop("hub_setup_error",None)
+                job["hub_finished"]=True
+            if not reconcile_features():return out
             done("Workspace running")
     elif action=="schedule-stop":
         if power!="running":fail("Workspace must be running")
@@ -615,6 +676,8 @@ def step(state, workspace, now):
             fail("Ergo was not authorized at setup")
         elif iid and power != "stopped":
             fail("Stop workspace before changing its configuration")
+        elif service_features(desired)!=service_features(config) and not workspace.env.get("FEATURES_DOCUMENT"):
+            fail("Update the management installer before changing optional services")
         elif not workspace.resize_volume(desired["workspace_gb"]):
             job["step"] = "resizing-storage"
         else:
@@ -623,6 +686,12 @@ def step(state, workspace, now):
                 job["step"] = "changing-instance-type"
             else:
                 workspace.change_budgets(config, desired)
+                if any(desired.get(key)!=config.get(key) for key in ("enable_price_lookup","enable_sizing_advice","hourly_compute_cents","instance_type","region")):
+                    for key in ("compute_price_checked_at","compute_price_identity","compute_price_usd","compute_alternatives","sizing_samples"):
+                        out.pop(key,None)
+                if desired.get("diagnostic_interval_minutes",5)!=config.get("diagnostic_interval_minutes",5):
+                    out.pop("diagnostic_attempt_at",None)
+                    out.pop("idle_since",None)
                 out["config"] = desired
                 out["config_revision"] += 1
                 done("Configuration saved")
@@ -646,6 +715,8 @@ def step(state, workspace, now):
             out.pop("tool_versions",None)
             out.pop("hub_version",None)
             out.pop("hub_setup_error",None)
+            out.pop("applied_service_features",None)
+            out.pop("feature_reconciliation_pending",None)
             out.pop("agent_completion_cursor",None)
             out.pop("sizing_samples",None)
             out.pop("diagnostics",None)

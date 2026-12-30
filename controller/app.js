@@ -66,6 +66,7 @@ function renderJob(job,controls){
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
     }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
+    if(job.action==="configure")box.append(element("p","Settings are saved while stopped. Optional services and Hub agent limits are reconciled on the next controller start; disabling Docker or the Hub can stop workload services, but does not delete files."));
     if(job.action==="install-hub")box.append(element("p","Installs the bundled, private workspace hub. Stop active agents and previews first. Files remains available if setup fails."));
     if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
@@ -78,30 +79,99 @@ function renderJob(job,controls){
   }
   return box;
 }
-const fields=[
+const settingsDefaults={enable_vscode:true,enable_docker:true,enable_development_hub:true,auto_install_codex:true,enable_price_lookup:true,enable_sizing_advice:true,diagnostic_interval_minutes:5,gp3_monthly_mills_per_gib:0,agent_concurrency:1};
+const groups=[
+ ["Compute and storage",[
  ["instance_type","Instance type","select",["m7i-flex.large","t3a.medium","t3a.large","t3a.xlarge","t3a.2xlarge","t3.medium","t3.large","t3.xlarge","t3.2xlarge"]],
- ["root_gb","Root disk (GiB)","number",20,16384],["workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
- ["max_session_hours","Session limit (hours)","number",1,24],["monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
+ ["root_gb","Root disk (GiB; fresh workspace)","number",20,16384],["workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
+ ["max_session_hours","Session limit (hours; fresh workspace)","number",1,24],["monthly_runtime_hours","Monthly runtime (hours; fresh workspace)","number",1,60],
+ ["agent_concurrency","Maximum concurrent Hub agents","number",1,8]]],
+ ["Optional features",[
+ ["enable_vscode","Run VS Code browser service","checkbox"],["enable_docker","Run rootless Docker","checkbox"],
+ ["enable_development_hub","Run Development Hub (Files stays available)","checkbox"],
+ ["auto_install_codex","Automatically install Codex on a fresh workspace","checkbox"],
+ ["enable_ergo","Authorize Ergo in workspace (requires installation permission and fresh workspace)","checkbox"],
+ ["diagnostic_interval_minutes","Automatic health and AI usage refresh (minutes; 0 = manual, min 5)","number",0,120],
+ ["notify_agent_completion","Email for Codex turn completion","checkbox"],
+ ["enable_price_lookup","Automatically look up AWS list prices","checkbox"],
+ ["enable_sizing_advice","Collect and compare instance-sizing advice","checkbox"]]],
+ ["Spending and backups",[
  ["monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["ergo_monthly_budget_usd","Bedrock alert (USD)","number",1,100000],
- ["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30],
- ["idle_minutes","Idle stop (minutes; 0 disables, minimum 15)","number",0,240],["hourly_compute_cents","EC2 hourly price override in US cents (0 = AWS list price)","number",0,100000],["notify_agent_completion","Email for Codex turn completion","checkbox"]
+ ["idle_minutes","Idle stop (minutes; 0 disables, minimum 15; requires Hub, Docker and 5-minute diagnostics)","number",0,240],
+ ["hourly_compute_cents","EC2 hourly price override in US cents (0 = AWS list price)","number",0,100000],
+ ["gp3_monthly_mills_per_gib","Regional gp3 monthly USD per GiB × 1,000 (0 = unknown; e.g. 93 means $0.093)","number",0,10000],
+ ["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30]]]
 ];
+const fields=groups.flatMap(([,items])=>items);
 let renderedConfigRevision=null;
 function renderConfig(){
   if(renderedConfigRevision===state.config_revision)return;
   renderedConfigRevision=state.config_revision;const form=$("config-form");form.replaceChildren();
-  for(const [name,label,type,min,max] of fields){
-    const wrapper=element("label",label);let input;
-    if(type==="select"){input=document.createElement("select");for(const value of min){const op=element("option",value);op.value=value;input.append(op);}}
-    else{input=document.createElement("input");input.type=type;if(type==="number"){input.min=min;input.max=max;input.required=true;input.step=1;}}
-    input.name=name;if(type==="checkbox")input.checked=state.config[name];else input.value=state.config[name]??(type==="number"?0:"");
-    wrapper.append(input);form.append(wrapper);
+  const economy=element("button","Use lightweight preset","quiet");economy.type="button";
+  economy.onclick=()=>{
+    const values={enable_vscode:false,enable_docker:false,enable_development_hub:false,auto_install_codex:false,
+      enable_price_lookup:false,enable_sizing_advice:false,diagnostic_interval_minutes:0,idle_minutes:0,notify_agent_completion:false};
+    for(const [name,value] of Object.entries(values)){const field=form.elements.namedItem(name);if(field.type==="checkbox")field.checked=value;else field.value=value;}
+    notice("Lightweight preset selected. Files, OpenCode, SSH, power controls and hard runtime limits stay available. Review before saving.");
+  };
+  form.append(economy,element("p","The lightweight preset turns off optional background services and automatic diagnostics. It does not change your storage, budget, backup policy or hard runtime limits."));
+  for(const [heading,items] of groups){
+    form.append(element("h2",heading));
+    for(const [name,label,type,min,max] of items){
+      const wrapper=element("label",label);let input;
+      if(type==="select"){input=document.createElement("select");for(const value of min){const op=element("option",value);op.value=value;input.append(op);}}
+      else{input=document.createElement("input");input.type=type;if(type==="number"){input.min=min;input.max=max;input.required=true;input.step=1;}}
+      const current=state.config[name]??settingsDefaults[name];
+      input.name=name;if(type==="checkbox")input.checked=!!current;else input.value=current??(type==="number"?0:"");
+      if(state.instance_id&&["root_gb","max_session_hours","monthly_runtime_hours","enable_ergo"].includes(name))input.disabled=true;
+      wrapper.append(input);form.append(wrapper);
+    }
   }
-  const save=element("button","Review changes","primary");save.type="submit";form.append(save);
+  const save=element("button","Review changes","primary");save.type="submit";save.id="save-config";form.append(save);
   form.onsubmit=e=>{e.preventDefault();const next={...state.config};for(const [name,,type] of fields){
-    const field=form.elements.namedItem(name);next[name]=type==="checkbox"?field.checked:type==="number"?Number(field.value):field.value;
+    const field=form.elements.namedItem(name);if(field.disabled)continue;next[name]=type==="checkbox"?field.checked:type==="number"?Number(field.value):field.value;
   }submitJob("configure",next);};
 }
+function feature(name){return state.config[name]??settingsDefaults[name];}
+function connectionOptions(includePreviews=false){
+  const options=[["OpenCode",8446],["Files",8447]];
+  if(feature("enable_vscode"))options.push(["VS Code",8445]);
+  if(feature("enable_development_hub")&&state.hub_version){
+    options.push(["Development Hub",8447,"/hub"]);
+    if(includePreviews)for(let n=1;n<=4;n++)options.push(["Preview "+n,8447+n,""]);
+  }
+  return options;
+}
+function renderSettingsSummary(){
+  const identity=$("config-identity");identity.replaceChildren(element("p","AWS region: "+state.config.region),element("p","Bedrock source region: "+state.config.bedrock_region),element("p","Installation: "+config.installation),element("p","Workspace state: "+(state.power||"absent")));
+  const summary=$("settings-links");summary.replaceChildren();
+  const urls=[["Controller",location.origin+"/"],["Recovery controller",location.origin+"/recovery"]];
+  if(state.tailnet_dns&&/^[a-z0-9.-]+\.ts\.net$/.test(state.tailnet_dns)){
+    for(const [name,port,path] of connectionOptions(true))urls.push([name,"https://"+state.tailnet_dns+":"+port+(path||"")]);
+    urls.push(["SSH / ShellFish","dev@"+state.tailnet_dns+":22"]);
+  }
+  for(const [name,url] of urls){
+    const row=element("div","","job");row.append(element("strong",name));
+    if(url.startsWith("https://")||url.startsWith("http://")){const link=element("a",url);link.href=url;link.rel="noreferrer";link.target="_blank";const para=element("p","");para.append(link);row.append(para);}
+    else row.append(element("p",url));
+    const copy=element("button","Copy","quiet");copy.onclick=async()=>{try{await navigator.clipboard.writeText(url);notice("Address copied.");}catch{notice("Clipboard unavailable; select the address to copy.");}};row.append(copy);summary.append(row);
+  }
+  const desired=Object.fromEntries(["enable_vscode","enable_docker","enable_development_hub","agent_concurrency"].map(k=>[k,feature(k)]));
+  const applied=state.applied_service_features||{enable_vscode:true,enable_docker:true,enable_development_hub:true,agent_concurrency:1};
+  if(state.instance_id&&(state.feature_reconciliation_pending||Object.keys(desired).some(k=>desired[k]!==applied[k])))summary.append(element("p","Optional service settings saved but not yet reconciled. Last confirmed: "+JSON.stringify(applied)+". Start through this controller, and check Activity."));
+  const hours=(state.runtime_seconds||0)/3600, rate=state.config.hourly_compute_cents/100||state.compute_price_usd||0;
+  const storage=(state.config.workspace_gb||0)+(state.instance_id?(state.config.root_gb||0):0);
+  const gp3=feature("gp3_monthly_mills_per_gib")/1000;
+  const rows=[
+    ["EC2 compute estimate (month to date)",rate?"$"+(hours*rate).toFixed(2):"Unknown – use hourly price override or price lookup"],
+    ["Provisioned active disks",storage+" GiB · "+(gp3?"$"+(storage*gp3).toFixed(2)+"/month estimated":"set regional gp3 rate for monthly estimate")],
+    ["Retained storage",(state.retained_volumes||[]).length+" extra volume(s), "+(state.snapshots||[]).length+" recorded snapshot(s) · additional charges possible"],
+    ["Always-on management","Release signing key, state, request processing and logs remain when EC2 stops."],
+    ["External AI","Separate provider invoices; AWS Bedrock is included in the reported AWS total."]
+  ];
+  $("cost-breakdown").replaceChildren(...rows.map(([label,value])=>{const row=element("div","","job");row.append(element("strong",label),element("p",value));return row;}));
+}
+$("settings-ai").onclick=()=>document.querySelector('[data-page="ai"]').click();
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status));
   const power=state.power||"absent";
@@ -127,8 +197,8 @@ function render(){
   }));
   const links=$("links");links.replaceChildren();
   if(state.tailnet_dns&&/^[a-z0-9.-]+\.ts\.net$/.test(state.tailnet_dns)){
-    for(const [name,port] of [["OpenCode",8446],["VS Code",8445],["Files",8447],...(state.hub_version?[["Development Hub",8447]]:[])]){
-      const a=element("a",name);a.href="https://"+state.tailnet_dns+":"+port+(name==="Development Hub"?"/hub":"");a.target="_blank";a.rel="noreferrer";links.append(a);
+    for(const [name,port,path] of connectionOptions()){
+      const a=element("a",name);a.href="https://"+state.tailnet_dns+":"+port+(path||"");a.target="_blank";a.rel="noreferrer";links.append(a);
     }
     links.append(element("p","SSH: dev@"+state.tailnet_dns+" · port 22"));
   }
@@ -144,7 +214,7 @@ function render(){
   $("rollback-runner").disabled=!!live||!history.runner?.length;
   $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled")+" · Codex: "+(state.diagnostics?.codex_version||state.tool_versions?.codex||"not yet reported");
   const d=state.diagnostics||{};
-  $("diagnostics").textContent=state.diagnostics?Object.entries(d).filter(([k])=>k.startsWith("dev-")||["tailscaled","bootstrap"].includes(k)).map(([key,value])=>key+": "+value).join(" · "):"Health checks refresh automatically while running.";
+  $("diagnostics").textContent=state.diagnostics?Object.entries(d).filter(([k])=>k.startsWith("dev-")||["tailscaled","bootstrap"].includes(k)).map(([key,value])=>key+": "+value).join(" · "):(feature("diagnostic_interval_minutes")?"Health checks refresh automatically while running.":"Automatic diagnostics paused. Use Run health check.");
   $("diagnostic-time").textContent=state.diagnostic_at?"Last reported: "+new Date(state.diagnostic_at).toLocaleString():"No health check yet";
   const metrics=$("machine-health");metrics.replaceChildren();
   for(const [key,label] of [["memory_used_percent","Memory"],["workspace_disk_used_percent","Workspace disk"],["root_disk_used_percent","System disk"]]){
@@ -152,15 +222,15 @@ function render(){
   }
   if(typeof d.load_1m==="number")metrics.append(element("p","1-minute load: "+d.load_1m+" · "+d.cpu_count+" CPUs · "+Math.round((d.memory_total_mib||0)/1024*10)/10+" GiB RAM"));
   $("codex-state").textContent=state.codex_setup_error||((d.codex_version||state.tool_versions?.codex)?"Installed · "+(d.codex_version||state.tool_versions.codex):"Codex setup has not been verified yet.");
-  $("hub-state").textContent=state.hub_setup_error||(state.hub_version?"Installed · "+state.hub_version:"Install the Development Hub on your running workspace.");
+  $("hub-state").textContent=!feature("enable_development_hub")?"Disabled in Settings; Files remains available.":state.hub_setup_error||(state.hub_version?"Installed · "+state.hub_version:"Install the Development Hub on your running workspace.");
   const act=d.hub_activity;
   $("idle-status").textContent=state.config.idle_minutes?(!act?.known?"Idle stop enabled; waiting for reliable activity data":act.idle?"Idle checks clear · waiting for configured interval":"Idle stop blocked by activity or unknown external sessions"):"Idle stop disabled";
   $("agent-activity").textContent=act?.known?act.agents+" active agents · "+act.previews+" assigned previews":"Hub activity not reported";
   const hourly=state.config.hourly_compute_cents||((state.compute_price_usd||0)*100);
   $("compute-estimate").textContent=hourly?"Estimated month-to-date EC2 compute: $"+((state.runtime_seconds||0)/3600*hourly/100).toFixed(2)+" · excludes storage, network, AI and taxes":"AWS list price unavailable. Set an hourly price override in Settings.";
   const samples=state.sizing_samples||[],memory={ "t3a.medium":4096,"t3.medium":4096,"t3a.large":8192,"t3.large":8192 };
-  let advice="Collecting load and RAM samples for sizing advice.";
-  if(samples.length>=3){
+  let advice=feature("enable_sizing_advice")?"Collecting load and RAM samples for sizing advice.":"Automatic sizing advice disabled.";
+  if(feature("enable_sizing_advice")&&samples.length>=3){
     const peak=Math.max(...samples.map(x=>x.memory_mib)),load=Math.max(...samples.map(x=>x.load));
     const choices=Object.entries(state.compute_alternatives||{}).filter(([k,v])=>memory[k]&&peak<memory[k]*0.65&&hourly>0&&v<hourly/100&&load<0.5).sort((a,b)=>a[1]-b[1]);
     advice=choices.length?"Compare "+choices[0][0]+" ($"+choices[0][1].toFixed(4)+"/h), based on recent low load and memory use. Check burst CPU credits and peak workloads before switching.":peak>(d.memory_total_mib||Infinity)*0.8?"High recent memory usage; consider more RAM if sustained.":"No clear lower-cost instance recommendation from recent measurements.";
@@ -176,9 +246,9 @@ function render(){
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
 
   document.querySelectorAll("[data-action]").forEach(b=>{
-    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
+    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running")||(a==="install-hub"&&!feature("enable_development_hub"));
   });
-  renderConfig();
+  renderConfig();renderSettingsSummary();if($("save-config"))$("save-config").disabled=!!live||busy||!!state.instance_id&&power!=="stopped";
 }
 function renderSession(){
   const start=state?.session_start?Date.parse(state.session_start):NaN;
@@ -278,14 +348,17 @@ $("check-updates").onclick=checkCatalog;
 $("rollback-infra").onclick=()=>submitJob("rollback-infrastructure");
 
 async function refreshUsage(){
-  if(Date.now()-usageAt<300000)return;
+  if(Date.now()-usageAt<900000)return;
   usageAt=Date.now();try{
     const u=await api("usage");const cost=u.costs?.total;
     $("actual-spend").textContent=cost?.actual!=null?"$"+Number(cost.actual).toFixed(2)+" reported · not a cap":"Spend unavailable · not a cap";
-  }catch(e){$("actual-spend").textContent="Spend unavailable · not a cap";}
+    const bedrock=u.costs?.bedrock;
+    $("settings-budget").textContent=(cost?.actual!=null?"AWS reported month-to-date: "+(cost.unit||"USD")+" "+Number(cost.actual).toFixed(2):"AWS spend unavailable")+(bedrock?.actual!=null?" · Bedrock subset: "+(bedrock.unit||"USD")+" "+Number(bedrock.actual).toFixed(2):"")+" · checked "+new Date(u.as_of||Date.now()).toLocaleString()+" (billing data may lag).";
+  }catch(e){$("actual-spend").textContent="Spend unavailable · not a cap";$("settings-budget").textContent="AWS reported spend unavailable."; }
 }
+let lastRefresh=0;
 async function refresh() {
-  if(!token||updating)return;updating=true;
+  if(!token||updating)return;updating=true;lastRefresh=Date.now();
   try{state=await api("status");$("login").hidden=true;$("dashboard").hidden=false;$("navigation").hidden=false;$("signout").hidden=false;render();if(state.runner_error)notice(state.runner_error);void refreshUsage();}
   catch(e){if(token){$("connection").textContent="Offline";if(!state)login(e.message);else notice(e.message);}}
   finally{updating=false;}
@@ -301,5 +374,10 @@ $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const k
 document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");if(b.dataset.page==="maintenance"&&Date.now()-catalogChecked>300000)checkCatalog();});
 try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}
 if(!location.pathname.startsWith("/recovery")&&"serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
-setInterval(refresh,10000);
+setInterval(()=>{
+  if(document.hidden)return;
+  const activeJob=state?.jobs?.some(j=>!terminal.has(j.status));
+  const interval=activeJob||["running","pending","stopping"].includes(state?.power)?10000:60000;
+  if(Date.now()-lastRefresh>=interval)refresh();
+},10000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});

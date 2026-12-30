@@ -110,3 +110,9 @@ identity, role, state, tag or disk. No deployment workflows run automatically.
 Workspace bootstrap, runtime meter, Ergo token helper and corresponding tests
 were adapted from NullTreeBee/CloudDevServer. The runtime/Ergo helpers and tests
 were originally ported from commit 9de0143c059a08cfec70ad7508092b3b78eb7966.
+
+### Optional features and cost settings
+The mobile Settings page contains service controls, diagnostics and pricing policies, budget
+and backup options, an optional lightweight configuration, and the verified installation's
+connection addresses. Optional service changes are reconciled at the next controller start.
+See [the Development Hub settings guide](docs/development-hub.md#phone-settings-optional-services-and-cost-controls).

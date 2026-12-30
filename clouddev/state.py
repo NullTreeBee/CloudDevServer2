@@ -71,8 +71,10 @@ def new_request(state, action, job_id, actor, proposed, now):
             raise ValueError("Configuration required")
         # Bootstrap-time options cannot silently mutate existing services.
         if state["instance_id"]:
+            if state.get("power") in {"running","pending","stopping"}:
+                raise ValueError("Stop workspace before changing its configuration")
             immutable = ("region", "bedrock_region", "enable_ergo", "root_gb",
-                         "monthly_runtime_hours", "max_session_hours", "agent_concurrency")
+                         "monthly_runtime_hours", "max_session_hours")
             for key in immutable:
                 if proposed[key] != state["config"][key]:
                     raise ValueError("Changing this setting requires a fresh workspace")
@@ -115,6 +117,8 @@ def new_request(state, action, job_id, actor, proposed, now):
         if proposed is not None or not state.get("stop_at"):
             raise ValueError("No scheduled stop to cancel")
     elif action in {"diagnose","install-codex","install-hub"}:
+        if action=="install-hub" and not state["config"].get("enable_development_hub",True):
+            raise ValueError("Enable the Development Hub in Settings before installing")
         if not state["instance_id"] or state.get("power")!="running" or proposed is not None:
             raise ValueError("A running workspace is required")
     elif action == "restore":
@@ -128,6 +132,8 @@ def new_request(state, action, job_id, actor, proposed, now):
             raise ValueError("Invalid verified release")
         if action=="update-backend" and proposed["component"] not in {"api","runner"}:
             raise ValueError("Invalid backend component")
+        if action=="update-tool" and proposed.get("tool")=="code-server" and not state["config"].get("enable_vscode",True):
+            raise ValueError("Enable VS Code in Settings before updating its service")
         if action=="update-tool" and (not state["instance_id"] or state.get("power")!="running" or proposed["tool"] not in {"opencode","code-server","codex"}):
             raise ValueError("A running workspace is required")
     elif action=="rollback-backend":

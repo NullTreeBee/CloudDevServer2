@@ -200,6 +200,12 @@ def template():
         "Content":{"schemaVersion":"2.2","description":"Recheck inactivity on the instance before an optional idle stop",
             "mainSteps":[{"action":"aws:runShellScript","name":"idleStop","inputs":{"timeoutSeconds":"60","runCommand":[
                 "printf %s '"+idle_source+"' | base64 -d | python3 -I -"]}}]}})
+    feature_source=base64.b64encode((ROOT/"cloud-init"/"service_features.py").read_bytes()).decode()
+    r["FeaturesDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
+        "Content":{"schemaVersion":"2.2","description":"Reconcile only approved optional workspace services",
+            "parameters":{"Settings":{"type":"String","allowedPattern":"[A-Za-z0-9+/=]{4,1024}","interpolationType":"ENV_VAR"}},
+            "mainSteps":[{"action":"aws:runShellScript","name":"features","inputs":{"timeoutSeconds":"180","runCommand":[
+                "set -eu; test -n \"$SSM_Settings\"; printf %s '"+feature_source+"' | base64 -d | python3 -I - \"$SSM_Settings\""]}}]}})
     r["AgentNotifications"]=resource("AWS::SNS::Topic",{"Subscription":[{"Protocol":"email","Endpoint":ref("AdminEmail")}]})
     tool_source=base64.b64encode(((ROOT/"clouddev"/"releases.py").read_text()+"\nCODEX_SOURCE="+repr(codex_source)+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
     r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
@@ -247,7 +253,7 @@ def template():
            "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_KEY":get("ReleaseKey","Arn")}
     worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
-                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURES_DOCUMENT":ref("FeaturesDocument"),"IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,policy("kms:GetPublicKey",get("ReleaseKey","Arn")),
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
         policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
@@ -267,7 +273,7 @@ def template():
         policy("ec2:CreateSnapshot", arn("ec2","snapshot/*"), requested),
         policy("iam:PassRole", get("InstanceRole", "Arn"), {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}),
         policy("ssm:DescribeInstanceInformation", "*", region),
-        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}"),arn("ssm","document/${CodexDocument}"),arn("ssm","document/${HubDocument}"),arn("ssm","document/${IdleDocument}")]),
+        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}"),arn("ssm","document/${CodexDocument}"),arn("ssm","document/${HubDocument}"),arn("ssm","document/${FeaturesDocument}"),arn("ssm","document/${IdleDocument}")]),
         policy("sns:Publish",ref("AgentNotifications")),policy("pricing:GetProducts","*"),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
         policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage]),

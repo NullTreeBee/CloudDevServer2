@@ -30,6 +30,11 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await page.getByRole("button",{name:"Start",exact:true}).isEnabled(),true);
   assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),false);
   await page.getByRole("button",{name:"Settings"}).click();
+  assert.equal(await page.locator('[name="enable_vscode"]').isChecked(),true);
+  assert.equal(await page.locator('[name="enable_docker"]').isChecked(),true);
+  await page.getByRole("button",{name:"Use lightweight preset"}).click();
+  assert.equal(await page.locator('[name="enable_vscode"]').isChecked(),false);
+  assert.equal(await page.locator('[name="diagnostic_interval_minutes"]').inputValue(),"0");
   await page.locator('[name="instance_type"]').selectOption("t3.medium");
   await page.getByRole("button",{name:"Review changes"}).click();
   await page.getByRole("button",{name:"Overview"}).click();
@@ -37,6 +42,10 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole("button",{name:"Approve plan"}).click();
   await page.getByText("queued · accepted").first().waitFor();
   assert.equal(calls[0].config.instance_type,"t3.medium");
+  assert.equal(calls[0].config.enable_vscode,false);
+  assert.equal(calls[0].config.enable_development_hub,false);
+  assert.equal(calls[0].config.diagnostic_interval_minutes,0);
+  assert.equal(calls[0].config.max_session_hours,2);
   assert.equal(calls[1].digest,"test-digest");
   assert.deepEqual(errors,[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
