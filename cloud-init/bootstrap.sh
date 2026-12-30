@@ -364,6 +364,9 @@ install -d -o dev -g dev -m 0700 "$home/.config/dev-platform"
 if [[ ! -f "$home/.config/dev-platform/web.env" ]]; then
   run_dev bash -c 'umask 077; p=$(openssl rand -hex 24); printf "OPENCODE_PASSWORD=%s\nOPENCODE_SERVER_PASSWORD=%s\nPASSWORD=%s\n" "$p" "$p" "$(openssl rand -hex 24)" > "$HOME/.config/dev-platform/web.env"'
 fi
+install -d -o root -g root -m 0755 /opt/clouddev2 /opt/clouddev2/versions
+ln -sfn "$opencode" /opt/clouddev2/opencode-current
+ln -sfn "$code_server" /opt/clouddev2/code-server-current
 cat >/etc/systemd/system/dev-opencode.service <<UNIT
 [Unit]
 Description=Private OpenCode server
@@ -388,7 +391,7 @@ Environment=AWS_DEFAULT_REGION=$region
 Environment=DOCKER_HOST=unix:///run/user/2000/docker.sock
 EnvironmentFile=$home/.config/dev-platform/web.env
 $ergo_env
-ExecStart=$opencode serve --hostname 127.0.0.1 --port 4096
+ExecStart=/opt/clouddev2/opencode-current serve --hostname 127.0.0.1 --port 4096
 Restart=on-failure
 RestartSec=5
 [Install]
@@ -414,15 +417,37 @@ Environment=AWS_EC2_METADATA_DISABLED=true
 Environment=AWS_REGION=$region
 Environment=DOCKER_HOST=unix:///run/user/2000/docker.sock
 EnvironmentFile=$home/.config/dev-platform/web.env
-ExecStart=$code_server --bind-addr 127.0.0.1:8080 --auth password $home/workspace
+ExecStart=/opt/clouddev2/code-server-current --bind-addr 127.0.0.1:8080 --auth password $home/workspace
 Restart=on-failure
 RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+install -o root -g root -m 0644 /usr/local/sbin/dev-files.py /opt/clouddev2/files.py
+cat >/etc/systemd/system/dev-files.service <<UNIT
+[Unit]
+Description=Private CloudDev workspace files
+RequiresMountsFor=/srv/dev
+ConditionPathIsMountPoint=/srv/dev
+After=dev-imds-guard.service
+Requires=dev-imds-guard.service
+[Service]
+User=dev
+Group=dev
+EnvironmentFile=$home/.config/dev-platform/web.env
+ExecStart=/usr/bin/python3 -I /opt/clouddev2/files.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$home/workspace
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT
 systemctl daemon-reload
-systemctl enable --now dev-opencode.service dev-code-server.service
-for port in 4096 8080; do
+systemctl enable --now dev-opencode.service dev-code-server.service dev-files.service
+for port in 4096 8080 8090; do
   healthy=false
   for ((i=0; i<30; i++)); do
     if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$port/"; then healthy=true; break; fi

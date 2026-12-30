@@ -196,7 +196,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_user_data_size_and_no_secret_configuration(self):
         assets={dest:(ROOT/"cloud-init"/src).read_text() for dest,src in (
-            ("dev-bootstrap","bootstrap.sh"),("dev-runtime.py","runtime_guard.py"),("dev-ergo-token.py","ergo_token.py"))}
+            ("dev-bootstrap","bootstrap.sh"),("dev-runtime.py","runtime_guard.py"),("dev-ergo-token.py","ergo_token.py"),("dev-files.py","files.py"))}
         result=user_data(assets,"vol-0123456789abcdef",WorkspaceConfig().to_dict(),"clouddev2-abc12345")
         self.assertLess(len(result.encode()),16384)
         self.assertEqual(result,user_data(assets,"vol-0123456789abcdef",WorkspaceConfig().to_dict(),"clouddev2-abc12345"))
@@ -231,7 +231,7 @@ class BuildTests(unittest.TestCase):
     def test_bundles_execute_and_load_entrypoints(self):
         # Each bundle is self-contained alongside the AWS runtime's boto3. Compile
         # and load its modules without invoking the AWS entrypoint.
-        for name in ("ApiFunction","RunnerFunction","StaticFunction"):
+        for name in ("ApiFunction","RunnerFunction","StaticFunction","RecoveryFunction","UpdaterFunction"):
             source=self.template["Resources"][name]["Properties"]["Code"]["ZipFile"]
             proc=subprocess.run(["python3","-c",source+"\nassert callable(handler)"],capture_output=True,text=True)
             self.assertEqual(proc.returncode,0,proc.stderr)

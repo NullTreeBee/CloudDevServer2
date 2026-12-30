@@ -3,7 +3,8 @@
 A trusted publisher's RSA-3072+ public modulus is pinned at installation.
 No user-supplied URL, zip extraction, executable command or private key is
 accepted. Signature is strict RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017).
-This only updates the browser shell, not Lambda or IAM code.
+Packages can update the browser shell or one pre-authorized backend component.
+No package changes IAM, networking or the recovery/updater functions.
 """
 import base64
 import hashlib
@@ -46,16 +47,34 @@ def validate_release(bundle, public_modulus):
         package=json.loads(data)
     except (ValueError,UnicodeError):
         raise ValueError("Invalid release payload") from None
-    if not isinstance(package,dict) or set(package)!={"schema","version","api_version","assets"}:
-        raise ValueError("Invalid release payload")
-    if type(package["schema"]) is not int or package["schema"]!=1 or type(package["api_version"]) is not int or package["api_version"]!=1:
+    if not isinstance(package,dict) or package.get("api_version")!=1 or type(package.get("api_version")) is not int:
         raise ValueError("Incompatible release")
-    if not isinstance(package["version"],str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",package["version"]):
+    if not isinstance(package.get("version"),str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",package["version"]):
         raise ValueError("Invalid release version")
-    if not isinstance(package["assets"],dict) or set(package["assets"])!=set(FILES):
-        raise ValueError("Incomplete controller assets")
-    if not all(isinstance(value,str) and len(value.encode())<=MAX_BYTES for value in package["assets"].values()):
-        raise ValueError("Invalid controller assets")
+    if type(package.get("schema")) is not int:
+        raise ValueError("Invalid release schema")
+    if package["schema"]==1:
+        if set(package)!={"schema","version","api_version","assets"}:
+            raise ValueError("Invalid controller package")
+        if not isinstance(package["assets"],dict) or set(package["assets"])!=set(FILES):
+            raise ValueError("Incomplete controller assets")
+        if not all(isinstance(value,str) and len(value.encode())<=MAX_BYTES for value in package["assets"].values()):
+            raise ValueError("Invalid controller assets")
+    elif package["schema"]==2:
+        if set(package)!={"schema","version","api_version","component","code"} or package["component"] not in {"api","runner"}:
+            raise ValueError("Unknown backend component")
+        code=base64.b64decode(package["code"],validate=True)
+        if not code.startswith(b"PK\x03\x04") or len(code)>120000:
+            raise ValueError("Invalid Lambda artifact")
+    elif package["schema"]==3:
+        if set(package)!={"schema","version","api_version","component","tool_version","sha256"} or package["component"] not in {"opencode","code-server"}:
+            raise ValueError("Unknown workspace tool")
+        if not isinstance(package["tool_version"],str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",package["tool_version"]):
+            raise ValueError("Invalid tool version")
+        if not isinstance(package["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",package["sha256"]):
+            raise ValueError("Invalid artifact checksum")
+    else:
+        raise ValueError("Unknown release schema")
     return hashlib.sha256(data).hexdigest(),package
 
 
@@ -69,7 +88,12 @@ class ReleaseStore:
         # Key is content-addressed. A later read verifies the signature and hash again.
         self.client.put_object(Bucket=self.bucket,Key="releases/"+digest+".json",Body=body,
                                ContentType="application/json",ServerSideEncryption="AES256")
-        return {"digest":digest,"version":package["version"]}
+        result={"digest":digest,"version":package["version"]}
+        if package["schema"]==2:
+            result.update(component=package["component"])
+        elif package["schema"]==3:
+            result.update(tool=package["component"],tool_version=package["tool_version"])
+        return result
 
     def load(self,digest):
         if not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
@@ -84,7 +108,8 @@ class ReleaseStore:
     def activate(self,digest):
         # Revalidate immediately before pointer switch. S3 object PUT is atomic.
         if digest!="builtin":
-            self.load(digest)
+            if self.load(digest)["schema"]!=1:
+                raise ValueError("Not a controller release")
         self.client.put_object(Bucket=self.bucket,Key="current.json",
             Body=json.dumps({"digest":digest}).encode(),ContentType="application/json",
             ServerSideEncryption="AES256")
@@ -98,4 +123,9 @@ class ReleaseStore:
             raise
         pointer=json.loads(obj["Body"].read(4096))
         digest=pointer["digest"]
-        return (digest,None) if digest=="builtin" else (digest,self.load(digest))
+        if digest=="builtin":
+            return digest,None
+        package=self.load(digest)
+        if package["schema"]!=1:
+            raise ValueError("Not a controller release")
+        return digest,package

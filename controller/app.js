@@ -45,7 +45,7 @@ async function refreshToken(){
   token=data.access_token;sessionStorage.setItem(tokenKey,token);return true;
 }
 async function api(path,body,retried=false) {
-  const response=await fetch("/api/"+path,{method:body===undefined?"GET":"POST",cache:"no-store",
+  const response=await fetch((location.pathname.startsWith("/recovery")?"/api/recovery/":"/api/")+path,{method:body===undefined?"GET":"POST",cache:"no-store",
     headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
   if(response.status===401){if(!retried&&await refreshToken())return api(path,body,true);sessionStorage.removeItem(tokenKey);sessionStorage.removeItem("cd2.refresh");token=null;login("Your session expired. Sign in again.");throw Error("Session expired");}
   const result=await response.json();
@@ -53,20 +53,21 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
   const box=element("div","","job");box.append(element("h3",actions[job.action]||job.action),element("p",job.status+" · "+job.step));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
-    const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+job.plan.current[k]+" → "+v).join("\n"):"";
+    const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+(job.plan.current[k]??"—")+" → "+v).join("\n"):"";
     if(details)box.append(element("div",details,"changes"));
+    if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
     const row=element("div","","actions"), approve=element("button","Approve plan","primary"),cancel=element("button","Cancel");
-    approve.onclick=()=>mutate("approve",{id:job.id,digest:job.plan_digest,confirm:["destroy-workspace","restore"].includes(job.action)});
+    approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
     cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(approve,cancel);box.append(row);
-  } else if(controls&&job.status==="queued"){
+  } else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)))){
     const cancel=element("button","Cancel");cancel.onclick=()=>mutate("cancel",{id:job.id});box.append(cancel);
   }
   return box;
@@ -109,23 +110,39 @@ function render(){
   $("snapshots").replaceChildren(...(state.snapshots||[]).map(s=>{
     const row=element("div","","job");row.append(element("p",s));
     const restore=element("button","Review restore");restore.disabled=!!live||!!state.instance_id;
-    restore.onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"restore",snapshot_id:s});row.append(restore);return row;
+    restore.onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"restore",snapshot_id:s});
+    const remove=element("button","Review deletion","danger");remove.disabled=!!live;remove.onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"delete-backup",snapshot_id:s});
+    row.append(restore,remove);return row;
+  }));
+  $("retained-volumes").replaceChildren(...(state.retained_volumes||[]).map(v=>{
+    const row=element("div","","job");row.append(element("p",v));
+    const remove=element("button","Review deletion","danger");remove.disabled=!!live;remove.onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"delete-retained-volume",volume_id:v});row.append(remove);return row;
   }));
   const links=$("links");links.replaceChildren();
   if(state.tailnet_dns&&/^[a-z0-9.-]+\.ts\.net$/.test(state.tailnet_dns)){
-    for(const [name,port] of [["OpenCode",8446],["VS Code",8445]]){
+    for(const [name,port] of [["OpenCode",8446],["VS Code",8445],["Files",8447]]){
       const a=element("a",name);a.href="https://"+state.tailnet_dns+":"+port;a.target="_blank";a.rel="noreferrer";links.append(a);
     }
     links.append(element("p","SSH: dev@"+state.tailnet_dns+" · port 22"));
   }
   $("stop-now").hidden=!(!!live&&["running","pending","stopping"].includes(power)||live?.action==="install");
   $("stop-now").disabled=!!state.stop_requested;
+  $("setup-panel").hidden=!!state.tailnet_dns;
+  $("setup-step").textContent=!state.instance_id?"1. Review settings, then install your workspace.":power!=="running"?"2. Start the workspace before private enrollment.":"2. Enroll Tailscale to unlock OpenCode, VS Code, files and SSH.";
+  $("setup-next").disabled=!!live||["pending","stopping"].includes(power);
+  $("setup-next").onclick=()=>{if(!state.instance_id)document.querySelector('[data-page="settings"]').click();else if(power==="stopped")submitJob("start");else document.querySelector('[data-page="workspace"]').click();};
+  const versions=state.backend_versions||{},history=state.backend_history||{};
+  $("backend-versions").textContent="API Lambda: "+(versions.api||"built-in")+" · Worker Lambda: "+(versions.runner||"built-in");
+  $("rollback-api").disabled=!!live||!history.api?.length;
+  $("rollback-runner").disabled=!!live||!history.runner?.length;
+  $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled");
+  if(state.diagnostics)$("diagnostics").textContent=Object.entries(state.diagnostics).map(([key,value])=>key+": "+value).join(" · ");
   $("rollback-controller").disabled=!!live||!state.controller_history?.length;
   $("controller-version").textContent=state.controller_release==="builtin"||!state.controller_release?"Built-in controller":state.controller_release.slice(0,12);
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
 
   document.querySelectorAll("[data-action]").forEach(b=>{
-    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped");
+    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(a==="diagnose"&&power!=="running");
   });
   renderConfig();
 }
@@ -148,7 +165,8 @@ async function refresh() {
 async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
 document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.dataset.action));
-$("release-form").onsubmit=async e=>{e.preventDefault();const file=$("release-file").files[0];if(!file||file.size>250000){notice("Choose a signed controller release under 250 KB.");return;}try{const bundle=JSON.parse(await file.text());await mutate("release",{id:crypto.randomUUID(),bundle});}catch(e){notice("Invalid release file.");}};
+$("release-form").onsubmit=async e=>{e.preventDefault();const file=$("release-file").files[0];if(!file||file.size>250000){notice("Choose a signed release under 250 KB.");return;}try{const bundle=JSON.parse(await file.text());await mutate("release",{id:crypto.randomUUID(),bundle});}catch(e){notice("Invalid release file.");}};
+for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"rollback-backend",component});}
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
 $("stop-now").onclick=()=>mutate("stop-now",{});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};

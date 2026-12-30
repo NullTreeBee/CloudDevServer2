@@ -24,7 +24,7 @@ def user_data(bootstrap_files, volume_id, config, hostname):
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w") as tar:
         for name, content in sorted(bootstrap_files.items()):
-            if name not in {"dev-bootstrap", "dev-runtime.py", "dev-ergo-token.py"}:
+            if name not in {"dev-bootstrap", "dev-runtime.py", "dev-ergo-token.py", "dev-files.py"}:
                 raise ValueError("Unexpected bootstrap asset")
             data = content.encode()
             info = tarfile.TarInfo(name)
@@ -185,6 +185,86 @@ class Workspace:
             Parameters={"JobId":[job_id]}, TimeoutSeconds=300, Comment="CloudDevServer2 private enrollment")
         return None, result["Command"]["CommandId"]
 
+    def delete_retained(self,kind,resource_id):
+        if kind=="snapshot":
+            if not re.fullmatch(r"snap-[0-9a-f]+",resource_id):
+                raise ValueError("Invalid snapshot")
+            describe=lambda:self.ec2.describe_snapshots(SnapshotIds=[resource_id],OwnerIds=["self"])["Snapshots"]
+            delete=lambda:self.ec2.delete_snapshot(SnapshotId=resource_id)
+            missing={"InvalidSnapshot.NotFound"}
+            ready="completed"
+        elif kind=="volume":
+            if resource_id==self.volume or not re.fullmatch(r"vol-[0-9a-f]+",resource_id):
+                raise ValueError("Invalid retained volume")
+            describe=lambda:self.ec2.describe_volumes(VolumeIds=[resource_id])["Volumes"]
+            delete=lambda:self.ec2.delete_volume(VolumeId=resource_id)
+            missing={"InvalidVolume.NotFound"}
+            ready="available"
+        else:
+            raise ValueError("Unsupported resource type")
+        try:
+            found=describe()
+        except Exception as exc:
+            if getattr(exc,"response",{}).get("Error",{}).get("Code") in missing:
+                return True
+            raise
+        if not found:
+            # Absence from the exact request means the prior deletion finished.
+            return True
+        if len(found)!=1 or self.tag not in found[0].get("Tags",[]) or not found[0].get("Encrypted"):
+            raise ValueError("Retained resource ownership/encryption mismatch")
+        if found[0]["State"]!=ready:
+            return False
+        try:
+            delete()
+        except Exception as exc:
+            if getattr(exc,"response",{}).get("Error",{}).get("Code") not in missing:
+                raise
+        return False  # confirm absence on a later invocation
+
+    def diagnostics(self,instance_id,command_id=None):
+        if not command_id:
+            result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["DIAGNOSTICS_DOCUMENT"],
+                TimeoutSeconds=60,Comment="CloudDevServer2 private service health")
+            return None,result["Command"]["CommandId"]
+        try:
+            invocation=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+        except Exception as exc:
+            if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":
+                return None,command_id
+            raise
+        if invocation["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:
+            return None,command_id
+        if invocation["Status"]!="Success":
+            return False,command_id
+        try:
+            data=json.loads(invocation["StandardOutputContent"])
+            safe={}
+            for name in ("dev-opencode","dev-code-server","dev-files","tailscaled","dev-imds-guard","bootstrap"):
+                if data.get(name) in ("active","inactive","ready","not ready"):
+                    safe[name]=data[name]
+            for name in ("workspace_disk_used_percent","root_disk_used_percent"):
+                if type(data.get(name)) is int and 0<=data[name]<=100:
+                    safe[name]=data[name]
+            return safe if len(safe)==8 else False,command_id
+        except (ValueError,TypeError,KeyError):
+            return False,command_id
+
+    def tool_update(self,instance_id,digest,command_id=None):
+        if command_id:
+            try:
+                invocation=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+            except Exception as exc:
+                if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":
+                    return None,command_id
+                raise
+            if invocation["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:
+                return None,command_id
+            return invocation["Status"]=="Success",command_id
+        result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["TOOL_DOCUMENT"],
+            Parameters={"Digest":[digest]},TimeoutSeconds=600,Comment="CloudDevServer2 signed tool update")
+        return None,result["Command"]["CommandId"]
+
     def health(self, instance_id, command_id=None):
         if command_id:
             try:
@@ -247,12 +327,14 @@ def step(state, workspace, now):
     if iid and power in {"running", "pending"} and (limit or session >= config["max_session_hours"] * 3600):
         workspace.ec2.stop_instances(InstanceIds=[iid])
         out["power"] = "stopping"
-        if job and job["status"] == "running":
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend"}:
             active(out).update(status="failed", step="runtime-limit", error="Runtime allowance reached")
         return out
     job = active(out)
     if not job:
         return schedule_backup(out,now)
+    if job["action"] in {"update-backend","rollback-backend"}: 
+        return out  # independent immutable updater owns this job
     if job["status"] == "awaiting-approval":
         if (now - datetime.fromisoformat(job["created"])).total_seconds() > 1800:
             job.update(status="cancelled", step="plan-expired")
@@ -342,7 +424,7 @@ def step(state, workspace, now):
             job["step"] = "snapshot-" + snap["State"]
             if snap["State"] == "completed":
                 if snap["SnapshotId"] not in out["snapshots"]:
-                    out["snapshots"] = ([snap["SnapshotId"]] + out["snapshots"])[:50]
+                    out["snapshots"] = [snap["SnapshotId"]] + out["snapshots"]
                 out["last_backup"]=iso(now)
                 done("Backup completed")
             elif snap["State"] == "error":
@@ -351,6 +433,8 @@ def step(state, workspace, now):
         if not iid:
             out["instance_id"] = None
             out.pop("tailnet_dns", None)
+            out.pop("tool_versions",None)
+            out.pop("diagnostics",None)
             done("Compute destroyed; workspace disk retained")
         elif power == "stopped":
             # Backup and disk retention precede disabling termination protection.
@@ -370,7 +454,7 @@ def step(state, workspace, now):
                     job["step"] = "detaching-retained-storage"
                 elif volume["State"] == "available":
                     if snap["SnapshotId"] not in out["snapshots"]:
-                        out["snapshots"] = ([snap["SnapshotId"]] + out["snapshots"])[:50]
+                        out["snapshots"] = [snap["SnapshotId"]] + out["snapshots"]
                     workspace.ec2.modify_instance_attribute(InstanceId=iid, DisableApiTermination={"Value": False})
                     workspace.ec2.terminate_instances(InstanceIds=[iid])
                     job["step"] = "terminating"
@@ -401,13 +485,47 @@ def step(state, workspace, now):
             job["step"] = "restoring-" + volume["State"]
             if volume["State"] == "available":
                 if out.get("volume_id") != volume["VolumeId"]:
-                    out["retained_volumes"] = ([workspace.volume] + out.get("retained_volumes", []))[:50]
+                    out["retained_volumes"] = [workspace.volume] + out.get("retained_volumes", [])
                 out["volume_id"] = volume["VolumeId"]
                 out["config"]["workspace_gb"] = volume["Size"]
                 out["config_revision"] += 1
                 done("Backup restored; previous volume retained")
             elif volume["State"] == "error":
                 fail("Restore volume failed")
+    elif action in {"delete-backup","delete-retained-volume"}:
+        snapshot=action=="delete-backup"
+        key,field,kind=("snapshots","snapshot_id","snapshot") if snapshot else ("retained_volumes","volume_id","volume")
+        resource_id=job["proposed"][field]
+        if resource_id not in out.get(key,[]) or (not snapshot and resource_id==out.get("volume_id")):
+            fail("Retained resource no longer matches the plan")
+        elif workspace.delete_retained(kind,resource_id):
+            out[key].remove(resource_id)
+            done("Retained resource deleted")
+        else:
+            job["step"]="waiting-for-deletion"
+    elif action=="diagnose":
+        if power!="running":
+            fail("Workspace must be running")
+        else:
+            result,command=workspace.diagnostics(iid,job.get("command_id"))
+            job.update(command_id=command,step="checking-services")
+            if result is False:
+                fail("Private health check failed")
+            elif result:
+                out["diagnostics"]=result
+                done("Workspace health updated")
+    elif action=="update-tool":
+        if power!="running":
+            fail("Workspace must remain running for a tool update")
+        else:
+            proposal=job["proposed"]
+            status,command=workspace.tool_update(iid,proposal["digest"],job.get("command_id"))
+            job.update(command_id=command,step="updating-tool")
+            if status is True:
+                out.setdefault("tool_versions",{})[proposal["tool"]]=proposal["tool_version"]
+                done("Tool updated and service restarted")
+            elif status is False:
+                fail("Tool update failed; previous service retained where possible")
     elif action in {"update-controller","rollback-controller"}:
         digest = job["proposed"]["digest"]
         current = out.get("controller_release","builtin")

@@ -59,7 +59,7 @@ def template():
     parameters = {
         "InstallationId": {"Type": "String", "AllowedPattern": "[a-z0-9]{8,16}", "Description": "Unique 8–16 lowercase letters/digits; never reuse V1."},
         "AdminEmail": {"Type": "String", "AllowedPattern": "[^\\s@]+@[^\\s@]+\\.[^\\s@]+", "Description": "Cognito invitation and cost alerts"},
-        "ReleaseModulus":{"Type":"String","Default":"","AllowedPattern":"([0-9a-f]{768,1024})?","Description":"Optional trusted publisher RSA modulus in lowercase hex; blank disables controller release imports."},
+        "ReleaseModulus":{"Type":"String","Default":"","AllowedPattern":"([0-9a-f]{768,1024})?","Description":"Optional trusted publisher RSA modulus in lowercase hex; blank disables signed release imports."},
         "AllowErgo": {"Type": "String", "AllowedValues": ["true", "false"], "Default": "false",
                      "Description": "Allow the exact global Ergo model profile; opt-in and billable."},
         "Ami": {"Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
@@ -107,8 +107,11 @@ def template():
         {"Effect": "Deny", "Action": "bedrock-mantle:*", "Resource": "*"}]
     pair_parameter = arn("ssm","parameter/clouddev2/${InstallationId}/pair/*")
     pair_access = policy(["ssm:GetParameter","ssm:DeleteParameter"], pair_parameter)
-    r["InstanceRole"] = role("ec2.amazonaws.com", iff("ErgoAllowed", ergo_statements+[pair_access],
-        [{"Effect": "Deny", "Action": ["bedrock:*", "bedrock-mantle:*"], "Resource": "*"},pair_access]),
+    instance_constraints=[pair_access,policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),
+        {"Effect":"Deny","Action":"ssm:GetParameter","NotResource":pair_parameter},
+        {"Effect":"Deny","Action":["ssm:GetParameters","ssm:GetParametersByPath"],"Resource":"*"}]
+    r["InstanceRole"] = role("ec2.amazonaws.com", iff("ErgoAllowed", ergo_statements+instance_constraints,
+        [{"Effect": "Deny", "Action": ["bedrock:*", "bedrock-mantle:*"], "Resource": "*"}]+instance_constraints),
         [sub("arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore")])
     r["InstanceProfile"] = resource("AWS::IAM::InstanceProfile", {"Roles": [ref("InstanceRole")]})
     # API and auth are independent of the development host.
@@ -160,6 +163,18 @@ def template():
             "mainSteps":[{"action":"aws:runShellScript","name":"pair","inputs":{"timeoutSeconds":"300","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_JobId\"; printf %s '"+pair_source+"' | base64 -d > /run/clouddev2-pair.py; "
                     "trap 'rm -f /run/clouddev2-pair.py' EXIT; python3 -I /run/clouddev2-pair.py '${InstallationId}' \"$SSM_JobId\" '${AWS::Region}'") ]}}]}})
+    tool_source=base64.b64encode(((ROOT/"clouddev"/"releases.py").read_text()+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
+    r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
+        "Content":{"schemaVersion":"2.2","description":"Install one verified, signed workspace tool release",
+            "parameters":{"Digest":{"type":"String","allowedPattern":"[0-9a-f]{64}","interpolationType":"ENV_VAR"}},
+            "mainSteps":[{"action":"aws:runShellScript","name":"toolUpdate","inputs":{"timeoutSeconds":"600","runCommand":[
+                sub("set -eu; umask 077; test -n \"$SSM_Digest\"; tmp=$(mktemp /run/clouddev2-tool-update.XXXXXX.py); printf %s '"+tool_source+"' | base64 -d > \"$tmp\"; "
+                    "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' '${ReleaseModulus}' \"$SSM_Digest\"")]}}]}})
+    diagnostics_source=base64.b64encode((ROOT/"cloud-init"/"diagnostics.py").read_bytes()).decode()
+    r["DiagnosticsDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
+        "Content":{"schemaVersion":"2.2","description":"Read only non-secret service and storage health",
+            "mainSteps":[{"action":"aws:runShellScript","name":"diagnostics","inputs":{"timeoutSeconds":"60","runCommand":[
+                "printf %s '"+diagnostics_source+"' | base64 -d | python3 -I -"]}}]}})
     # Worker can operate only on tagged V2 objects in this region and fixed VPC/profile/AMI.
     region = {"StringEquals": {"aws:RequestedRegion": ref("AWS::Region")}}
     owned = {"StringEquals": {"ec2:ResourceTag/CloudDevServer2": ref("InstallationId"), "aws:RequestedRegion": ref("AWS::Region")}}
@@ -178,7 +193,7 @@ def template():
            "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":ref("ReleaseModulus")}
     worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowErgo"),
-                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "ACCOUNT": ref("AWS::AccountId")}
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"), ddb,
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
         policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
@@ -190,17 +205,19 @@ def template():
         policy(["ec2:StartInstances","ec2:StopInstances","ec2:ModifyInstanceAttribute","ec2:TerminateInstances"], arn("ec2","instance/*"), owned),
         policy(["ec2:AttachVolume","ec2:DetachVolume"], [arn("ec2","instance/*"),arn("ec2","volume/*")], owned),
         policy("ec2:ModifyVolume", arn("ec2","volume/*"), owned),
+        policy("ec2:DeleteVolume",arn("ec2","volume/*"),owned),
+        policy("ec2:DeleteSnapshot",arn("ec2","snapshot/*"),owned),
         policy("ec2:CreateSnapshot", arn("ec2","volume/*"), owned),
         policy("ec2:CreateVolume", arn("ec2","volume/*"), requested),
         policy("ec2:CreateVolume", arn("ec2","snapshot/*"), owned),
         policy("ec2:CreateSnapshot", arn("ec2","snapshot/*"), requested),
         policy("iam:PassRole", get("InstanceRole", "Arn"), {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}),
         policy("ssm:DescribeInstanceInformation", "*", region),
-        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}")]),
+        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}")]),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
         policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",pair_parameter),
         policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
-    for name in ("api", "runner", "static"):
+    for name in ("api", "runner", "static", "recovery", "updater"):
         r[name.title()+"Logs"] = resource("AWS::Logs::LogGroup", {
             "LogGroupName": sub("/aws/lambda/clouddev2-${InstallationId}-"+name), "RetentionInDays": 14})
     assets = {}
@@ -209,21 +226,39 @@ def template():
                       ("sw.js","text/javascript; charset=utf-8")):
         assets["/" if file=="index.html" else "/"+file] = [mime, (ROOT/"controller"/file).read_text()]
     bootstrap = {dest:(ROOT/"cloud-init"/src).read_text() for dest,src in (
-        ("dev-bootstrap","bootstrap.sh"),("dev-runtime.py","runtime_guard.py"),("dev-ergo-token.py","ergo_token.py"))}
+        ("dev-bootstrap","bootstrap.sh"),("dev-runtime.py","runtime_guard.py"),("dev-ergo-token.py","ergo_token.py"),("dev-files.py","files.py"))}
+    # The updater cannot update itself, recovery, IAM or function configuration.
+    functions=[arn("lambda","function:clouddev2-${InstallationId}-"+name) for name in ("api","runner")]
+    aliases=[arn("lambda","function:clouddev2-${InstallationId}-"+name+":live") for name in ("api","runner")]
+    qualifiers=[arn("lambda","function:clouddev2-${InstallationId}-"+name+":*") for name in ("api","runner")]
+    r["UpdaterRole"]=role("lambda.amazonaws.com",[logs("updater"),ddb,
+        policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),
+        policy(["lambda:GetFunctionConfiguration","lambda:UpdateFunctionCode","lambda:PublishVersion","lambda:ListVersionsByFunction"],functions),
+        policy(["lambda:GetAlias","lambda:UpdateAlias"],aliases+functions),
+        policy("lambda:InvokeFunction",qualifiers)])
+    r["RecoveryRole"]=role("lambda.amazonaws.com",[logs("recovery")]+r["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1:])
     r["ApiFunction"] = lambda_fn("api", bundle(["config","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
         "ApiRole", {**env, "CLIENT_ID": ref("Client")})
     r["RunnerFunction"] = lambda_fn("runner", bundle(["config","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
         {"BOOTSTRAP_FILES": bootstrap}), "RunnerRole", worker_env, timeout=55, concurrency=1)
     r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets}),
         "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":ref("ReleaseModulus")})
-    for name in ("Api", "Runner", "Static"):
+    r["RecoveryFunction"]=lambda_fn("recovery",bundle(["config","state","store","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
+        "RecoveryRole",{**env,"CLIENT_ID":ref("Client")})
+    r["UpdaterFunction"]=lambda_fn("updater",bundle(["config","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
+        "UpdaterRole",{**env,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-")},timeout=55,concurrency=1)
+    for name in ("Api","Runner"):
+        r[name+"Version"]=resource("AWS::Lambda::Version",{"FunctionName":ref(name+"Function")})
+        r[name+"Alias"]=resource("AWS::Lambda::Alias",{"Name":"live","FunctionName":ref(name+"Function"),"FunctionVersion":get(name+"Version","Version")})
+    for name in ("Api", "Runner", "Static","Recovery","Updater"):
         r[name+"Function"]["DependsOn"] = name+"Logs"
-    for name in ("Api","Static"):
+    for name in ("Api","Static","Recovery"):
+        target=ref("ApiAlias") if name=="Api" else get(name+"Function","Arn")
         r[name+"Integration"] = resource("AWS::ApiGatewayV2::Integration", {"ApiId":ref("HttpApi"),
-            "IntegrationType":"AWS_PROXY","IntegrationUri": get(name+"Function","Arn"),"PayloadFormatVersion":"2.0"})
+            "IntegrationType":"AWS_PROXY","IntegrationUri": target,"PayloadFormatVersion":"2.0"})
         r[name+"Invoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction",
-            "FunctionName":ref(name+"Function"),"Principal":"apigateway.amazonaws.com",
-            "SourceArn":sub("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/"+("*/api/*" if name=="Api" else "GET/*"))})
+            "FunctionName":target,"Principal":"apigateway.amazonaws.com",
+            "SourceArn":sub("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/"+("*/api/*" if name!="Static" else "GET/*"))})
     for idx,path in enumerate(sorted(assets.keys() | {"/config.json","/recovery","/recovery/app.js","/recovery/style.css","/recovery/manifest.webmanifest"})):
         r["StaticRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":"GET "+path,"Target":sub("integrations/${StaticIntegration}")})
@@ -231,12 +266,19 @@ def template():
         r["ApiRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":method+" /api/"+path,"Target":sub("integrations/${ApiIntegration}"),
             "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})
+        r["RecoveryRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
+            "RouteKey":method+" /api/recovery/"+path,"Target":sub("integrations/${RecoveryIntegration}"),
+            "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})
     r["Stage"] = resource("AWS::ApiGatewayV2::Stage", {"ApiId":ref("HttpApi"),"StageName":"$default","AutoDeploy":True,
         "DefaultRouteSettings":{"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10}})
     r["Tick"] = resource("AWS::Events::Rule", {"ScheduleExpression":"rate(1 minute)","State":"ENABLED",
-        "Targets":[{"Id":"Runner","Arn":get("RunnerFunction","Arn"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
-    r["TickInvoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction","FunctionName":ref("RunnerFunction"),
+        "Targets":[{"Id":"Runner","Arn":ref("RunnerAlias"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
+    r["TickInvoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction","FunctionName":ref("RunnerAlias"),
         "Principal":"events.amazonaws.com","SourceArn":get("Tick","Arn")})
+    r["UpdateTick"]=resource("AWS::Events::Rule",{"ScheduleExpression":"rate(1 minute)","State":"ENABLED",
+        "Targets":[{"Id":"Updater","Arn":get("UpdaterFunction","Arn"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
+    r["UpdateTickInvoke"]=resource("AWS::Lambda::Permission",{"Action":"lambda:InvokeFunction","FunctionName":ref("UpdaterFunction"),
+        "Principal":"events.amazonaws.com","SourceArn":get("UpdateTick","Arn")})
     return {"AWSTemplateFormatVersion":"2010-09-09","Description":"CloudDevServer2 isolated mobile management plane (preview)",
             "Parameters":parameters,"Conditions":{"ErgoAllowed":{"Fn::Equals":[ref("AllowErgo"),"true"]}},
             "Resources":r,"Outputs":{"ControllerURL":{"Value":callback},"InstallationId":{"Value":ref("InstallationId")}}}

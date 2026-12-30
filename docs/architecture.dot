@@ -7,22 +7,27 @@ digraph CloudDevServer {
     labelloc=b; label="Permanent management plane · CloudFormation"; color="#94a3b8"; style="rounded"; bgcolor="#eef2ff"; fontname="DejaVu Sans"; fontcolor="#334155"; fontsize=13; margin=20;
     controller [label="API Gateway + Lambda\nController shell"];
     auth [label="Cognito MFA\nInvite only"];
-    api [label="JWT-protected Lambda API\nReviewed operations"];
+    api [label="JWT API · live alias\nImmutable recovery API"];
     jobs [label="DynamoDB\nConfiguration + durable jobs"];
-    engine [label="EventBridge + Lambda\nScoped AWS runner"];
-    private [label="Private S3\nSigned UI releases"];
+    engine [label="EventBridge + Lambda\nScoped runner · live alias"];
+    private [label="Private S3\nSigned release packages"];
+    updater [label="Immutable updater\nCandidate health + alias rollback"];
     {rank=same; controller; auth;}
     controller -> api [label="Requests"];
     auth -> api [label="Authentication"];
     api -> jobs;
     jobs -> engine;
-    engine -> private [label="Release pointer"];
+    engine -> private [label="UI / tool releases"];
+    jobs -> updater;
+    private -> updater [label="Verify signature"];
+    updater -> api [label="API alias",constraint=false];
+    updater -> engine [label="Runner alias",constraint=false];
   }
   subgraph cluster_workspace {
     labelloc=b; label="Private on-demand workspace"; color="#94a3b8"; style="rounded"; bgcolor="#ecfdf5"; fontname="DejaVu Sans"; fontcolor="#334155"; fontsize=13; margin=20;
     ec2 [label="EC2 compute\nNo public ingress"];
     disk [label="Encrypted data disk\nSnapshots / restore"];
-    tools [label="OpenCode · VS Code · SSH\nRootless tools"];
+    tools [label="OpenCode · VS Code · Files · SSH\nRootless tools"];
     ec2 -> disk;
     ec2 -> tools;
   }
@@ -31,6 +36,6 @@ digraph CloudDevServer {
   mobile -> auth;
   mobile -> tailnet [label="Private connection"];
   tailnet -> tools;
-  engine -> ec2 [label="Provision / configure / power"];
+  engine -> ec2 [label="Provision / configure / power / SSM"];
   engine -> disk [label="Backup / restore"];
 }

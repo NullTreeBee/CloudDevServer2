@@ -17,6 +17,10 @@ def default_state(env):
 
 
 def api_handler(event, context):
+    if event=={"clouddev2_health":1}:
+        return {"clouddev2_health":1,"component":"api"}
+    if event.get("rawPath","").startswith("/api/recovery/"):
+        event={**event,"rawPath":event["rawPath"].replace("/api/recovery/","/api/",1)}
     import boto3
     from clouddev.store import DynamoStore
     from clouddev.api import route
@@ -31,6 +35,8 @@ def api_handler(event, context):
 
 
 def runner_handler(event, context):
+    if event=={"clouddev2_health":1}:
+        return {"clouddev2_health":1,"component":"runner"}
     import boto3
     from clouddev.store import DynamoStore, Conflict
     from clouddev.runner import Workspace, step
@@ -58,7 +64,7 @@ def runner_handler(event, context):
         updated = copy.deepcopy(state)
         updated["runner_error"] = "AWS reconciliation failed; check the management logs."
         job = active(updated)
-        if job and job["status"] == "running":
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend"}:
             job["error"] = "Reconciliation failed; will retry safely."
         if updated != state:
             try:
@@ -67,3 +73,33 @@ def runner_handler(event, context):
                 pass
         return {"status": "retry"}
     return {"status": "ok"}
+
+def updater_handler(event, context):
+    import boto3
+    from clouddev.store import DynamoStore, Conflict
+    from clouddev.state import active
+    from clouddev.releases import ReleaseStore
+    from clouddev.updater import step, ACTIONS
+    if event.get("source")!="aws.events":
+        raise PermissionError("Scheduled invocation required")
+    env=os.environ
+    store=DynamoStore(boto3.client("dynamodb"),env["TABLE"],env["INSTALLATION"])
+    state=store.read(default_state(env))
+    job=active(state)
+    if not job or job["action"] not in ACTIONS:
+        return {"status":"idle"}
+    try:
+        updated=step(state,boto3.client("lambda"),ReleaseStore(boto3.client("s3"),env["RELEASE_BUCKET"],env["RELEASE_MODULUS"]),
+                     {key:env["INSTALLATION_PREFIX"]+key for key in ("api","runner")},datetime.now(timezone.utc))
+        if updated!=state:store.write(state,updated)
+    except Conflict:
+        return {"status":"retry"}
+    except Exception as exc:
+        logging.error("Backend update reconciliation failed (%s)",type(exc).__name__)
+        updated=copy.deepcopy(state)
+        active(updated)["error"]="Update reconciliation failed; live alias is retained until candidate activation."
+        try:
+            if updated!=state:store.write(state,updated)
+        except Conflict:pass
+        return {"status":"retry"}
+    return {"status":"ok"}

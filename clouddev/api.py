@@ -19,7 +19,12 @@ def actor_from_event(event, client_id, recent=False, now=None):
     # Self-signup is disabled; group membership is also checked on every request.
     groups = claims.get("cognito:groups", "")
     if isinstance(groups, str):
-        groups = groups.strip("[]").replace('"', "").replace("'", "").replace(",", " ").split()
+        # API Gateway can serialize Cognito arrays as a bracketed comma-separated string.
+        try:
+            parsed=json.loads(groups)
+        except ValueError:
+            parsed=[part.strip() for part in groups[1:-1].split(",")] if groups.startswith("[") and groups.endswith("]") else [groups]
+        groups=parsed if isinstance(parsed,list) else [parsed]
     if not isinstance(groups, list) or "administrators" not in groups:
         raise PermissionError("Administrator access required")
     if recent:
@@ -50,7 +55,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
     path = event.get("rawPath")
     try:
         data = {} if path == "/api/release" or method=="GET" else body_object(event)
-        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop")) and path not in {"/api/cancel","/api/stop-now"}
+        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop","diagnose")) and path not in {"/api/cancel","/api/stop-now"}
         actor = actor_from_event(event, client_id, recent=recent, now=now.timestamp())
         state = store.read(default)
         if method == "GET" and path == "/api/status":
@@ -62,17 +67,23 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if method != "POST":
             return error_response(404, {"error": "Not found"})
         if path == "/api/jobs":
-            if set(data) - {"id", "action", "config", "snapshot_id"}:
+            if set(data) - {"id", "action", "config", "snapshot_id", "volume_id", "component"}:
                 raise ValueError("Unknown request fields")
             proposed = data.get("config")
             if data.get("action") == "pair-tailscale":
                 raise ValueError("Use the dedicated pairing endpoint")
-            if data.get("action") == "update-controller":
+            if data.get("action") in {"update-controller","update-backend","update-tool"}:
                 raise ValueError("Use signed release upload")
             if data.get("action") == "rollback-controller":
                 proposed = {"digest":state.get("controller_history",["builtin"])[0]} if state.get("controller_history") else None
-            elif data.get("action") == "restore":
+            elif data.get("action") == "rollback-backend":
+                component=data.get("component")
+                history=state.get("backend_history",{}).get(component,[])
+                proposed={"component":component,"version":history[0]} if history else None
+            elif data.get("action") in {"restore","delete-backup"}:
                 proposed = {"snapshot_id": data.get("snapshot_id")}
+            elif data.get("action")=="delete-retained-volume":
+                proposed={"volume_id":data.get("volume_id")}
             elif proposed is not None:
                 proposed = WorkspaceConfig.from_dict(proposed).to_dict()
                 if proposed["region"] != region or proposed["bedrock_region"] != region:
@@ -93,7 +104,8 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             if set(upload)!={"id","bundle"}:
                 raise ValueError("Invalid release request")
             verified = releases.stage(upload["bundle"])
-            updated, job = new_request(state, "update-controller", upload["id"], actor, verified, now)
+            action="update-backend" if "component" in verified else "update-tool" if "tool" in verified else "update-controller"
+            updated, job = new_request(state, action, upload["id"], actor, verified, now)
             if updated != state:
                 store.write(state, updated)
             return error_response(202, {"job":job})

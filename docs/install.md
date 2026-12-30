@@ -33,7 +33,7 @@ continues. Bootstrap normally takes several minutes. The instance is not
 accessible until private enrollment.
 
 In the Tailscale admin console create a separate `tag:clouddev2-server` and
-narrow grants allowing your account to reach TCP 22, 8445 and 8446 on that tag.
+narrow grants allowing your account to reach TCP 22, 8445, 8446 and 8447 on that tag.
 Configure Tailscale SSH rules for the intended local user `dev`, not root or
 an unrestricted group. Enable MagicDNS and HTTPS certificates if required.
 Generate a short-lived, one-use, tagged auth key. Enter it directly in the
@@ -42,12 +42,17 @@ The key is sent over HTTPS to SSM SecureString, retrieved only by the host's
 fixed enrollment task and removed after use. Revoke unused keys if pairing
 fails. Do not enable Tailscale Funnel.
 
-After pairing, OpenCode and VS Code private links appear. The host generates
+After pairing, OpenCode, VS Code and Files private links appear. The host generates
 independent tool passwords; use Shellfish or another private SSH client
 (hostname shown in the controller, port 22, user dev), then read
 `~/.config/dev-platform/web.env` in the terminal. Do not share these values.
-The V2 controller currently has no password reveal endpoint or browser file
-explorer. GitHub CLI is installed on the development host but login is
+The Files browser (port 8447) uses username dev and OPENCODE_PASSWORD;
+it is restricted to the workspace directory, with downloads, folder creation,
+uploads up to 32 MiB without overwrite, and individual file deletion. For
+rename, large transfers, recursive operations or browsing other user-owned
+directories, use Shellfish/SFTP where supported by your tailnet. No passwords
+are exposed by the management API. Run a health check from Workspace to see
+service activity and root/workspace disk utilisation. GitHub CLI is installed on the development host but login is
 optional and unrelated to provisioning.
 
 This build supports instance-type, budget and grow-only workspace sizing
@@ -62,15 +67,17 @@ a required snapshot, detaches the workspace disk and retains the controller,
 database, budget settings and workspace disk. Root-disk content outside the
 workspace is lost. Restore requires no existing compute, creates a new
 encrypted data volume from a known snapshot, and leaves the previous volume
-and snapshots in AWS. Retained resources remain billable.
+and snapshots in AWS. Retained resources remain billable. Review and explicitly
+approve deletion of a listed backup or retained disk from Maintenance
+when you no longer need it; the active data disk cannot be selected.
 
 If a runner fails, view its job/status and the separate V2 CloudWatch logs.
 Do not delete V1 resources or retry an ambiguous installation by hand. The
 built-in controller is always available at `/recovery` for rollback of a
-bad signed UI release. Full removal of the management stack and retained
+bad signed UI release or rollback of a prior backend Lambda version. The recovery API is separate from the updatable API alias. Full removal of the management stack and retained
 resources is deliberately a separate AWS console recovery action.
 
-## Signed controller releases
+## Signed software releases
 
 The installer can pin a trusted publisher RSA-3072 or RSA-4096 public modulus.
 The publisher keeps its private key outside the repository and signs with:
@@ -86,8 +93,37 @@ controller origin. Import the signed JSON file from Files, review and approve.
 The runner verifies signature and digest again, switches a private S3 release
 pointer and retains previous releases. A signing key is not supplied with this
 repository, and blank disables imports. Use the built-in recovery controller
-to roll back if an imported UI fails. This release format updates static
-controller assets only and is not a backend or IAM deployment mechanism.
+to roll back if an imported UI fails. The same form can import individually signed backend and workspace-tool release
+packages:
+
+```sh
+python3 tools/sign-release.py --key /private/publisher.pem --version 2.1.0 --component api --output api-release.json
+python3 tools/sign-release.py --key /private/publisher.pem --version 2.1.0 --component runner --output runner-release.json
+python3 tools/sign-release.py --key /private/publisher.pem --version 2.1.0 --component opencode --tool-version 2.6.7 --sha256 VERIFIED_ARCHIVE_SHA256 --output opencode-release.json
+```
+
+For a tool release, supply the verified SHA-256 of the upstream Linux x64
+archive of the exact version. The fixed SSM task downloads the known upstream
+archive over HTTPS, checks the hash, extracts and runs candidates as dev, and
+switches the service executable link. It restarts only that tool and attempts
+to restore the prior link if health fails. A previously signed tool package can
+be re-imported to downgrade. Tool installations are on the compute root disk;
+compute rebuild returns to the bundled versions. No arbitrary shell input is
+accepted by management API. The API and runner are upgraded separately with a
+compatible version-1 state/API contract. The dedicated updater cannot modify
+IAM, its own code, networking or recovery code. A health marker checks that
+a candidate imports and runs; it is not a comprehensive live AWS smoke test.
+Rollback uses the previous published Lambda version, not a mutable tag.
+Keep the trusted key offline or in a trusted separate environment. A phone user
+only downloads and imports signed packages from Files. Never store the private
+key on the development host, in the controller, or in GitHub. The built-in
+recovery route uses a separately provisioned API if the main API is broken.
+
+If your account has not yet configured a release key, signing/import is
+disabled. For first setup, create or appoint a trusted publisher and provide
+only the public modulus in CloudFormation. IAM, new resource types, region
+and network changes, as well as changes to the immutable recovery/updater
+functions themselves, need a separately authorized AWS change.
 
 ## Live acceptance gate (not run yet)
 
@@ -100,7 +136,8 @@ controller assets only and is not a backend or IAM deployment mechanism.
   Tailscale private links. Check both web tools and SSH from the phone.
 - Confirm budgets and per-model access, UTC monthly runtime and session stop.
 - Test snapshot, compute destroy, reinstall, restore, original-volume retention.
-- Test signed-release import, rejection of tampered packages and recovery page.
+- Test signed-release import for each component, rejection of tampered packages, candidate health and rollback from the recovery API; test actual upstream tool archives.
+- Test private file operations, storage diagnostics and confirmed deletion of disposable retained resources.
 - Test restart during each operation, expired plan, duplicate requests and
   ambiguous AWS responses. Review cost, quotas and permissions before daily
   usage. Do not expose development tools to the public internet.

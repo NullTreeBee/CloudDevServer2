@@ -10,10 +10,10 @@ import re
 from datetime import datetime, timezone
 
 # Actions available in the first independently deployable management plane.
-ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller"})
+ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume"})
 MUTATIONS = frozenset(ACTIONS)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
-APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller"})
+APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume"})
 
 
 def utc_now():
@@ -76,11 +76,32 @@ def new_request(state, action, job_id, actor, proposed, now):
                     raise ValueError("Changing this setting requires a fresh workspace")
             if proposed["workspace_gb"] < state["config"]["workspace_gb"]:
                 raise ValueError("Cannot shrink workspace storage")
+    elif action in {"delete-backup","delete-retained-volume"}:
+        field="snapshot_id" if action=="delete-backup" else "volume_id"
+        allowed=state["snapshots"] if action=="delete-backup" else state.get("retained_volumes",[])
+        if not isinstance(proposed,dict) or set(proposed)!={field} or proposed[field] not in allowed:
+            raise ValueError("Select a listed retained resource")
+        if field=="volume_id" and proposed[field]==state.get("volume_id"):
+            raise ValueError("Cannot delete active workspace volume")
+    elif action=="diagnose":
+        if not state["instance_id"] or state.get("power")!="running" or proposed is not None:
+            raise ValueError("A running workspace is required")
     elif action == "restore":
         if state["instance_id"]:
             raise ValueError("Destroy compute before restoring a snapshot")
         if not isinstance(proposed, dict) or set(proposed) != {"snapshot_id"} or proposed["snapshot_id"] not in state["snapshots"]:
             raise ValueError("Select an existing workspace backup")
+    elif action in {"update-backend","update-tool"}:
+        fields={"digest","version","component"} if action=="update-backend" else {"digest","version","tool","tool_version"}
+        if not isinstance(proposed,dict) or set(proposed)!=fields or not re.fullmatch(r"[0-9a-f]{64}",str(proposed["digest"])):
+            raise ValueError("Invalid verified release")
+        if action=="update-backend" and proposed["component"] not in {"api","runner"}:
+            raise ValueError("Invalid backend component")
+        if action=="update-tool" and (not state["instance_id"] or state.get("power")!="running" or proposed["tool"] not in {"opencode","code-server"}):
+            raise ValueError("A running workspace is required")
+    elif action=="rollback-backend":
+        if not isinstance(proposed,dict) or set(proposed)!={"component","version"} or proposed["component"] not in {"api","runner"} or proposed["version"] not in state.get("backend_history",{}).get(proposed["component"],[]):
+            raise ValueError("No previous backend version")
     elif action == "update-controller":
         if not isinstance(proposed, dict) or set(proposed)!={"digest","version"} or not re.fullmatch(r"[0-9a-f]{64}",str(proposed["digest"])):
             raise ValueError("Invalid verified release")
@@ -101,7 +122,7 @@ def new_request(state, action, job_id, actor, proposed, now):
             "id": job_id, "action": action, "instance_id": state["instance_id"],
             "config_revision": state["config_revision"],
             "current": state["config"], "proposed": proposed,
-            "data_loss": action == "destroy-workspace", "disruption": action in {"configure", "destroy-workspace"},
+            "data_loss": action in {"destroy-workspace","delete-backup","delete-retained-volume"}, "disruption": action in {"configure", "destroy-workspace","update-backend","rollback-backend","update-tool"},
             "retains_workspace_volume": True,
         }
         job["plan_digest"] = checksum(job["plan"])
@@ -121,7 +142,7 @@ def approve(state, job_id, digest, actor, confirm, now):
     age = (now - datetime.fromisoformat(job["created"])).total_seconds()
     if not 0 <= age <= 1800:
         raise ValueError("Plan expired")
-    if job["action"] in {"destroy-workspace", "restore"} and confirm is not True:
+    if job["action"] in {"destroy-workspace", "restore","delete-backup","delete-retained-volume"} and confirm is not True:
         raise ValueError("Explicit confirmation required")
     out = copy.deepcopy(state)
     target = active(out)
@@ -131,7 +152,8 @@ def approve(state, job_id, digest, actor, confirm, now):
 
 def cancel(state, job_id):
     job = active(state)
-    if not job or job["id"] != job_id or job["status"] not in {"queued", "awaiting-approval"}:
+    if not job or job["id"] != job_id or (job["status"] not in {"queued", "awaiting-approval"} and not
+            (job["action"] in {"update-backend","rollback-backend"} and job["step"] in {"prepare","publish","health-check"})):
         raise ValueError("Job cannot be cancelled")
     out = copy.deepcopy(state)
     active(out).update(status="cancelled", step="cancelled")

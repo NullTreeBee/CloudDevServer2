@@ -18,13 +18,19 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
 - On-demand EC2 provisioning, power control, encrypted persistent workspace
   storage, storage growth and instance-type configuration. Bootstrap reuses V1
   OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls.
-- Tailscale key enrollment, private OpenCode and VS Code connections and SSH
-  instructions. No public EC2 ingress.
+- Tailscale key enrollment, private OpenCode, VS Code, browser files and SSH
+  instructions, with a guided first-run checklist and private health diagnostics. No public EC2 ingress.
 - Monthly/session runtime protection, cost alert budgets, and model usage
   telemetry where AWS publishes the corresponding metrics.
 - Manual and optional scheduled backups, compute-only destruction with required completed snapshot, restore to
-  a new encrypted volume, and controller UI release import/rollback with a
-  pinned publisher signature and built-in recovery view.
+  a new encrypted volume, plus explicit, reviewed deletion of retained disks
+  and backups to manage storage costs.
+- Signed imports for the controller shell, management API, lifecycle worker,
+  OpenCode and VS Code. Backend code is published to a candidate Lambda
+  version and smoke checked before switching its live alias. Prior versions
+  support rollback from a separate built-in recovery API; workspace tool
+  updates verify the upstream archive digest and attempt to restore the previous
+  executable on failure.
 - Optional CLI using the same API and short-lived Cognito tokens.
 
 ## Install from your phone (preview)
@@ -33,7 +39,7 @@ Read [the installation and acceptance guide](docs/install.md) before introducing
 new AWS resources. Download the generated
 [CloudFormation installer](installer/clouddev2-bootstrap.json) to Files, upload
 it in the AWS CloudFormation console and review the parameters and permissions.
-The installer does not require GitHub credentials. Initial AWS authorization
+The installer does not require GitHub credentials or GitHub Actions. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
 and Tailscale policy approval are still required.
 
 ## Architecture
@@ -61,10 +67,14 @@ Optional browser smoke test (requires Playwright and a working Chromium binary):
 so this test has not passed yet.
 
 See [architecture and roadmap](docs/architecture.md) for current boundaries,
-remaining work and acceptance gates. Backend/Lambda/IAM infrastructure release
-updates, automatic tool-version upgrades and a
-complete file explorer are not yet implemented in the controller. The
-controller-shell signed update is not a general infrastructure updater.
+remaining work and acceptance gates. Routine authorised infrastructure settings
+and signed backend code updates are controller-managed. Changes to IAM
+privileges, region, networking topology, the immutable updater/recovery plane
+and new resource types still require a separately authorized AWS stack update.
+No verified upstream agent-concurrency setting is exposed. The browser file
+manager covers common workspace operations, not full SFTP feature parity.
+Signed packages must come from a trusted publisher; automatic release
+discovery/publishing is not implemented.
 
 The new installation uses a distinct V2 resource namespace. Do not reuse V1's
 identity, role, state, tag or disk. No deployment workflows run automatically.

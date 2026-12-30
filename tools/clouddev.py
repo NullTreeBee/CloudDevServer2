@@ -54,19 +54,27 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--endpoint",required=True)
     parser.add_argument("--token-file",type=Path)
+    parser.add_argument("--recovery",action="store_true",help="Use immutable management API")
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("login")
     sub.add_parser("status")
+    sub.add_parser("usage")
+    sub.add_parser("stop-now")
+    sub.add_parser("pair-tailscale")
+    sub.add_parser("diagnose")
     for name in ("install","start","stop","backup","destroy-workspace","rollback-controller"):
         sub.add_parser(name)
     configure=sub.add_parser("configure");configure.add_argument("file",type=Path)
     restore=sub.add_parser("restore");restore.add_argument("snapshot")
+    delete_backup=sub.add_parser("delete-backup");delete_backup.add_argument("snapshot")
+    delete_volume=sub.add_parser("delete-retained-volume");delete_volume.add_argument("volume")
+    rollback=sub.add_parser("rollback-backend");rollback.add_argument("component",choices=["api","runner"])
     approve=sub.add_parser("approve");approve.add_argument("id");approve.add_argument("digest");approve.add_argument("--confirm",action="store_true")
     cancel=sub.add_parser("cancel");cancel.add_argument("id")
-    release=sub.add_parser("update-controller");release.add_argument("file",type=Path)
+    release=sub.add_parser("update-controller",aliases=["import-release"]);release.add_argument("file",type=Path)
     args=parser.parse_args();endpoint=args.endpoint.rstrip("/")
     parsed=urllib.parse.urlsplit(endpoint)
-    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
+    if parsed.scheme!="https" or not re.fullmatch(r"[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com",parsed.hostname or "") or parsed.port not in (None,443) or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
         raise SystemExit("Use the controller HTTPS origin")
     if args.command=="login":
         if not args.token_file: raise SystemExit("--token-file required")
@@ -79,16 +87,20 @@ def main():
     else:
         token=os.environ.get("CLOUDDEV_ACCESS_TOKEN","")
     if not token:raise SystemExit("Login or set CLOUDDEV_ACCESS_TOKEN")
-    url=endpoint+"/api/"
+    url=endpoint+("/api/recovery/" if args.recovery else "/api/")
     head={"Authorization":"Bearer "+token}
-    if args.command=="status":result=http(url+"status",headers=head)
+    if args.command in {"status","usage"}:result=http(url+args.command,headers=head)
+    elif args.command=="stop-now":result=http(url+"stop-now",{},head)
+    elif args.command=="pair-tailscale":result=http(url+"pair",{"id":str(uuid.uuid4()),"key":getpass.getpass("One-use Tailscale key: ")},head)
     elif args.command=="approve":result=http(url+"approve",{"id":args.id,"digest":args.digest,"confirm":args.confirm},head)
     elif args.command=="cancel":result=http(url+"cancel",{"id":args.id},head)
-    elif args.command=="update-controller":result=http(url+"release",{"id":str(uuid.uuid4()),"bundle":json.loads(args.file.read_text())},head)
+    elif args.command in {"update-controller","import-release"}:result=http(url+"release",{"id":str(uuid.uuid4()),"bundle":json.loads(args.file.read_text())},head)
     else:
         data={"id":str(uuid.uuid4()),"action":args.command}
         if args.command=="configure":data["config"]=json.loads(args.file.read_text())
-        if args.command=="restore":data["snapshot_id"]=args.snapshot
+        if args.command in {"restore","delete-backup"}:data["snapshot_id"]=args.snapshot
+        if args.command=="delete-retained-volume":data["volume_id"]=args.volume
+        if args.command=="rollback-backend":data["component"]=args.component
         result=http(url+"jobs",data,head)
     print(json.dumps(result,indent=2))
 
