@@ -222,6 +222,37 @@ class Workspace:
                 raise
         return False  # confirm absence on a later invocation
 
+    def discover_models(self,instance_id,provider,command_id=None):
+        if command_id:
+            try:result=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+            except Exception as exc:
+                if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
+                raise
+            if result["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
+            if result["Status"]!="Success":return False,command_id
+            try:
+                from clouddev.providers import MODEL_PATTERN
+                models=json.loads(result["StandardOutputContent"])
+                if not isinstance(models,list) or len(models)>80 or not all(isinstance(m,str) and re.fullmatch(MODEL_PATTERN,m) for m in models):return False,command_id
+                return models,command_id
+            except (ValueError,TypeError,KeyError):return False,command_id
+        command=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["DISCOVERY_DOCUMENT"],
+            Parameters={"Provider":[provider]},TimeoutSeconds=90,Comment="CloudDevServer2 provider model discovery")
+        return None,command["Command"]["CommandId"]
+
+    def configure_providers(self,instance_id,job_id,proposal,command_id=None):
+        if command_id:
+            try:result=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+            except Exception as exc:
+                if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
+                raise
+            if result["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
+            return result["Status"]=="Success" and result.get("StandardOutputContent","").strip()=="ready",command_id
+        encoded=base64.b64encode(json.dumps(proposal,separators=(",",":")).encode()).decode()
+        command=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["PROVIDERS_DOCUMENT"],
+            Parameters={"JobId":[job_id],"Settings":[encoded]},TimeoutSeconds=600,Comment="CloudDevServer2 AI provider configuration")
+        return None,command["Command"]["CommandId"]
+
     def diagnostics(self,instance_id,command_id=None):
         if not command_id:
             result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["DIAGNOSTICS_DOCUMENT"],
@@ -246,7 +277,14 @@ class Workspace:
             for name in ("workspace_disk_used_percent","root_disk_used_percent"):
                 if type(data.get(name)) is int and 0<=data[name]<=100:
                     safe[name]=data[name]
-            return safe if len(safe)==8 else False,command_id
+            if len(safe)!=8:return False,command_id
+            if isinstance(data.get("ai_usage"),dict):
+                from clouddev.providers import PROVIDERS
+                usage=data["ai_usage"];rows=usage.get("providers",{})
+                fields=("requests","throttled","reserved_tokens","reported_input_tokens","reported_output_tokens","reported_requests")
+                if isinstance(rows,dict) and usage.get("month") and re.fullmatch(r"[0-9]{4}-[0-9]{2}",str(usage["month"])):
+                    safe["ai_usage"]={"month":usage["month"],"providers":{name:{k:row[k] for k in fields} for name,row in rows.items() if name in PROVIDERS and isinstance(row,dict) and all(type(row.get(k)) is int and 0<=row[k]<=10**15 for k in fields)}}
+            return safe,command_id
         except (ValueError,TypeError,KeyError):
             return False,command_id
 
@@ -319,7 +357,7 @@ def step(state, workspace, now):
             return out
         if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
             return out
-        if job and job["action"] in {"install","start","pair-tailscale","stop"}:
+        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool"}:
             active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
                 step="emergency-stop",error="Stopped at operator request")
         out.pop("stop_requested",None)
@@ -327,17 +365,31 @@ def step(state, workspace, now):
     if iid and power in {"running", "pending"} and (limit or session >= config["max_session_hours"] * 3600):
         workspace.ec2.stop_instances(InstanceIds=[iid])
         out["power"] = "stopping"
-        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend"}:
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
             active(out).update(status="failed", step="runtime-limit", error="Runtime allowance reached")
         return out
     job = active(out)
     if not job:
-        return schedule_backup(out,now)
-    if job["action"] in {"update-backend","rollback-backend"}: 
+        out=schedule_backup(out,now)
+        if not active(out) and iid and power=="running" and out.get("ai",{}).get("providers"):
+            last=out.get("diagnostic_at")
+            if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=300:
+                result,command=workspace.diagnostics(iid,out.get("diagnostic_command"))
+                if result is None:out["diagnostic_command"]=command
+                else:
+                    out.pop("diagnostic_command",None);out["diagnostic_at"]=iso(now)
+                    if isinstance(result,dict):
+                        out["ai_usage"]=result.pop("ai_usage",None)
+                        out["diagnostics"]=result
+        return out
+    if job["action"] in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}: 
         return out  # independent immutable updater owns this job
     if job["status"] == "awaiting-approval":
         if (now - datetime.fromisoformat(job["created"])).total_seconds() > 1800:
             job.update(status="cancelled", step="plan-expired")
+            if job["action"]=="configure-providers" and job["proposed"]["rotate"]:
+                try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/stage/{job['id']}")
+                except Exception:pass
         return out
     if job.get("status") == "queued":
         if job.get("plan_digest"):
@@ -346,6 +398,9 @@ def step(state, workspace, now):
                     or job["instance_id"] != out["instance_id"] or not job.get("approved_by")
                     or (now - datetime.fromisoformat(job["created"])).total_seconds() > 1800):
                 job.update(status="failed", step="stale-plan", error="Plan no longer valid")
+                if job["action"]=="configure-providers" and job["proposed"]["rotate"]:
+                    try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/stage/{job['id']}")
+                    except Exception:pass
                 return out
         job.update(status="running", step="begin")
         return out  # persist before making side effects
@@ -374,11 +429,16 @@ def step(state, workspace, now):
             if not workspace.attach(iid):
                 job["step"] = "attaching-storage"
             elif power == "running":
-                health, command = workspace.health(iid, job.get("health_command"))
+                health, command = ("ready",job.get("health_command")) if job.get("provider_command") else workspace.health(iid, job.get("health_command"))
                 job["health_command"] = command
                 job["step"] = "initializing-tools"
-                if health == "ready":
-                    done("Workspace ready; Tailscale enrollment required")
+                if health == "ready" or job.get("provider_command"):
+                    if out.get("ai",{}).get("providers"):
+                        success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
+                        job.update(provider_command=command,step="restoring-ai-settings")
+                        if success is False:fail("Workspace ready but restoring AI providers failed")
+                        elif success is True:done("Workspace ready; Tailscale enrollment required")
+                    else:done("Workspace ready; Tailscale enrollment required")
                 elif health == "failed":
                     fail("Workspace bootstrap failed; inspect SSM recovery logs")
         else:
@@ -503,6 +563,29 @@ def step(state, workspace, now):
             done("Retained resource deleted")
         else:
             job["step"]="waiting-for-deletion"
+    elif action=="discover-models":
+        if power!="running":fail("Workspace must remain running")
+        else:
+            provider=job["proposed"]["provider"]
+            result,command=workspace.discover_models(iid,provider,job.get("command_id"))
+            job.update(command_id=command,step="fetching-model-catalog")
+            if result is False:fail("Model list unavailable; check credential or provider availability")
+            elif isinstance(result,list):
+                out.setdefault("model_catalog",{})[provider]=result
+                done("Provider catalogue updated")
+    elif action=="configure-providers":
+        if power!="running":fail("Workspace must remain running")
+        else:
+            result,command=workspace.configure_providers(iid,job["id"],job["proposed"],job.get("command_id"))
+            job.update(command_id=command,step="applying-ai-settings")
+            if result is True:
+                out["ai"]=job["proposed"]["config"]
+                done("Provider settings updated")
+            elif result is False:
+                if job["proposed"]["rotate"]:
+                    try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/stage/{job['id']}")
+                    except Exception:pass
+                fail("Provider configuration failed; check service health")
     elif action=="diagnose":
         if power!="running":
             fail("Workspace must be running")
@@ -512,7 +595,9 @@ def step(state, workspace, now):
             if result is False:
                 fail("Private health check failed")
             elif result:
+                out["ai_usage"]=result.pop("ai_usage",None)
                 out["diagnostics"]=result
+                out["diagnostic_at"]=iso(now)
                 done("Workspace health updated")
     elif action=="update-tool":
         if power!="running":

@@ -12,13 +12,14 @@ an explicit spending limit and authorization. It does not modify V1.
 3. Create stack → with new resources → Upload a template file → choose the JSON
    from Files. The template is larger than the inline TemplateBody limit;
    CloudFormation's upload flow can use an S3 template object.
-4. Use a distinct stack name, e.g. `clouddev2-test`, and a unique lowercase
-   8–16-character InstallationId, plus your Cognito invitation/budget email.
-   Leave Ergo disabled unless you accept global inference and billing.
-   Leave ReleaseModulus blank unless you have a trusted release-signing key.
+4. Use a distinct stack name, e.g. `clouddev2-test`, and enter your invitation
+   and cost-alert email. Leave AllowBedrock enabled if you want optional AWS
+   model access (no inference is called just by installing). Turn it off if
+   you only want external providers. Installation ID, Ubuntu 24.04 x64 AMI
+   and the AWS-managed RSA signing key are selected automatically.
 5. Review all IAM capabilities, resource creation and estimated costs before
    submitting. This creates persistent billable EBS storage, a DynamoDB table,
-   release bucket and other serverless services even before creating EC2.
+   release bucket, monthly billed KMS signing key and other serverless services even before creating EC2.
    AWS Budgets emails are alerts, not hard spending caps.
 6. Wait for CREATE_COMPLETE. Open Outputs → ControllerURL. Complete the Cognito
    invitation, temporary password change and authenticator-app MFA enrollment.
@@ -77,53 +78,85 @@ built-in controller is always available at `/recovery` for rollback of a
 bad signed UI release or rollback of a prior backend Lambda version. The recovery API is separate from the updatable API alias. Full removal of the management stack and retained
 resources is deliberately a separate AWS console recovery action.
 
-## Signed software releases
+## AI providers — no laptop or GitHub required
 
-The installer can pin a trusted publisher RSA-3072 or RSA-4096 public modulus.
-The publisher keeps its private key outside the repository and signs with:
+With a running workspace, open **AI → Connect or edit provider**. Choose
+Amazon Bedrock, Google Gemini, OpenAI, Anthropic, OpenRouter, Mistral or
+DeepSeek. For external providers obtain a restricted API key from that
+provider's own portal, enter it privately in the controller, then review and
+approve. Never paste it into chat or commit it. Bedrock uses the scoped
+instance signing role and a short-lived bearer token; do not enter AWS keys.
 
-```sh
-python3 tools/sign-controller.py --key /private/publisher.pem --version 2.0.1 --output controller-release.json
-openssl rsa -in /private/publisher.pem -noout -modulus
+Connect with an empty model list if unsure, then tap **Discover models**,
+choose the desired model ID, check its context and output limits, and review
+the changes. A provider's list can include models that do not support
+Chat Completions or coding tool calls; select a compatible model. Choose the
+default model in AI. The fixed localhost gateway talks to the provider's
+OpenAI-compatible API using the selected model and protected credential.
+The public OpenCode config contains only a local placeholder key; user-added
+direct provider logins are outside this gateway's controls. Disconnecting a
+provider removes its managed key, but does not revoke it at the provider.
+
+The AI page sets simultaneous requests, requests per minute and conservative
+reserved tokens per minute. Upstream 429 responses trigger a temporary
+cooldown. These are local request limits, not agent task counts, precise
+provider quotas or hard spending caps. The controller refreshes gateway
+usage while the workspace is running. Token totals are based on reported
+usage, may omit requests without usage fields, and local history can be lost
+on compute replacement. AWS Budgets are account-level alerts; external
+providers bill separately. Configure their own provider-side limits as well.
+No automatic cross-provider fallback is enabled.
+
+## Signed software and infrastructure releases
+
+The installer creates a dedicated non-exportable KMS RSA-3072 signing key.
+Only a separately authorized publisher can sign releases; the controller,
+runner and workspace cannot sign. The stack outputs ReleaseKeyArn,
+ReleaseBucket and the optional scoped PublisherPolicyArn. An AWS administrator
+can authorize a trusted publisher with that policy. For a private installation,
+the owner can publish from authorized AWS CloudShell or another trusted host,
+without storing a private signing key or AWS credentials in the dev workspace.
+
+A publisher creates a manifest such as:
+
+```json
+{"version":"2.1.0","releases":[
+  {"component":"controller","summary":"Updated mobile controller"},
+  {"component":"api","summary":"Management API improvements"},
+  {"component":"runner","summary":"Lifecycle worker improvements"},
+  {"component":"infrastructure","summary":"Retain logs for 30 days","settings":{"log_retention_days":30,"api_rate":10,"api_burst":20}}
+]}
 ```
 
-Use the lowercase hex modulus (without `Modulus=`) at first installation.
-Only use a trusted publisher; its signed JavaScript executes in the authenticated
-controller origin. Import the signed JSON file from Files, review and approve.
-The runner verifies signature and digest again, switches a private S3 release
-pointer and retains previous releases. A signing key is not supplied with this
-repository, and blank disables imports. Use the built-in recovery controller
-to roll back if an imported UI fails. The same form can import individually signed backend and workspace-tool release
-packages:
+The manifest is the complete catalogue to publish. Dry-run first; publish only
+from a reviewed source checkout with the stack's own outputs:
 
 ```sh
-python3 tools/sign-release.py --key /private/publisher.pem --version 2.1.0 --component api --output api-release.json
-python3 tools/sign-release.py --key /private/publisher.pem --version 2.1.0 --component runner --output runner-release.json
-python3 tools/sign-release.py --key /private/publisher.pem --version 2.1.0 --component opencode --tool-version 2.6.7 --sha256 VERIFIED_ARCHIVE_SHA256 --output opencode-release.json
+python3 tools/publish-release.py --manifest release.json
+python3 tools/publish-release.py --manifest release.json --region eu-west-2 --bucket YOUR_RELEASE_BUCKET --key YOUR_RELEASE_KEY_ARN --publish
 ```
 
-For a tool release, supply the verified SHA-256 of the upstream Linux x64
-archive of the exact version. The fixed SSM task downloads the known upstream
-archive over HTTPS, checks the hash, extracts and runs candidates as dev, and
-switches the service executable link. It restarts only that tool and attempts
-to restore the prior link if health fails. A previously signed tool package can
-be re-imported to downgrade. Tool installations are on the compute root disk;
-compute rebuild returns to the bundled versions. No arbitrary shell input is
-accepted by management API. The API and runner are upgraded separately with a
-compatible version-1 state/API contract. The dedicated updater cannot modify
-IAM, its own code, networking or recovery code. A health marker checks that
-a candidate imports and runs; it is not a comprehensive live AWS smoke test.
-Rollback uses the previous published Lambda version, not a mutable tag.
-Keep the trusted key offline or in a trusted separate environment. A phone user
-only downloads and imports signed packages from Files. Never store the private
-key on the development host, in the controller, or in GitHub. The built-in
-recovery route uses a separately provisioned API if the main API is broken.
+For OpenCode or VS Code, use component `opencode` or `code-server` with
+`tool_version` and the verified lowercase SHA-256 of the exact upstream Linux
+x64 archive. The publisher verifies all signatures and uploads content-addressed
+packages before the signed catalogue. It does not activate anything.
 
-If your account has not yet configured a release key, signing/import is
-disabled. For first setup, create or appoint a trusted publisher and provide
-only the public modulus in CloudFormation. IAM, new resource types, region
-and network changes, as well as changes to the immutable recovery/updater
-functions themselves, need a separately authorized AWS change.
+On the phone, open **Maintenance → Check for updates**. The catalogue is
+verified and discovered automatically when opening Maintenance. Review and
+approve each signed release; manual signed-file import also remains available.
+The backend updater publishes versioned API/runner candidates, performs health
+checks and switches aliases; recovery provides rollback. Workspace tool
+updates verify the upstream archive hash, restart the tool and attempt
+rollback on failure. Compute rebuild installs bundled versions.
+
+Infrastructure packages currently manage log retention and default API
+rate/burst on fixed existing resources. They check for drift before changes
+and verify the result; rollback restores settings, not expired logs.
+Routine EC2 sizing, storage growth and budgets are managed through Settings.
+Arbitrary CloudFormation changes, new IAM permissions, new resource types,
+network/region changes and updates to the immutable recovery/updater plane
+still require a separately authorized AWS stack change. This explicit boundary
+prevents arbitrary account-wide changes by controller or coding agents.
 
 ## Live acceptance gate (not run yet)
 
@@ -134,7 +167,7 @@ functions themselves, need a separately authorized AWS change.
 - Install, verify exact AMI/instance profile/tag, encrypted disk, no inbound
   security group rule, IMDS restrictions, unprivileged dev, SSM health and
   Tailscale private links. Check both web tools and SSH from the phone.
-- Confirm budgets and per-model access, UTC monthly runtime and session stop.
+- Confirm budgets, Gemini and Bedrock model discovery, real streaming tool calls, credential isolation, rate limiting and UTC runtime/session stop.
 - Test snapshot, compute destroy, reinstall, restore, original-volume retention.
 - Test signed-release import for each component, rejection of tampered packages, candidate health and rollback from the recovery API; test actual upstream tool archives.
 - Test private file operations, storage diagnostics and confirmed deletion of disposable retained resources.

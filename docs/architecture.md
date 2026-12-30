@@ -28,7 +28,7 @@ bounded steps and reports an error, but live failure-recovery validation is
 required. Retained disks, snapshots and controller services incur ongoing AWS
 costs; alerts aren't spending caps.
 
-Signed releases use a pinned trusted RSA public key and content-addressed
+Signed releases use an installation-specific KMS RSA signing key (non-exportable), a signed catalogue and content-addressed
 private S3 storage. The browser shell has an independent built-in recovery
 view and recovery API. A separate scheduled immutable updater can publish code
 only to the two known Lambda functions (API and runner), test a candidate health
@@ -37,7 +37,7 @@ rollback. This deliberately does not grant new IAM privileges or general
 CloudFormation execution. Tool updates use a fixed SSM document that rechecks
 the signed payload and the pinned upstream archive digest; candidates run as
 dev and service links are rolled back on failed health where possible.
-No signing private key is shipped. Signed JavaScript and Lambda code are trusted
+An explicitly authorized publisher can publish signed packages; runtime roles only retrieve the public key. No signing private key is shipped. Signed JavaScript and Lambda code are trusted
 publisher code. New privileges, resource types, network/region changes and
 updater/recovery changes still need a separately authorized stack update.
 
@@ -45,7 +45,15 @@ The file browser is a separate localhost service under dev, reached only via
 Tailscale Serve over 8447 with its own authenticated session. File operations
 cannot follow symlinks, escape the workspace root or overwrite existing files.
 The controller has no access to workspace file contents or web-tool passwords.
-Diagnostics expose only allowlisted service state and disk percentages.
+Diagnostics expose allowlisted service state, disk percentages and sanitized token counters.
+The AI gateway listens on localhost as a dedicated non-root user; root-owned
+provider settings and encrypted SSM SecureStrings hold secrets, not dev or
+the browser. Fixed provider destinations prevent arbitrary managed API URLs.
+The gateway enforces request concurrency, RPM and an approximate reserved
+TPM budget, and backs off on 429. It supports Chat Completions-compatible
+models and does not claim compatibility with every provider feature.
+The immutable updater also supports signed, verified changes to existing
+Lambda log retention and API default rate/burst with bounded rollback.
 
 ## Current implementation gates
 
@@ -63,9 +71,10 @@ Diagnostics expose only allowlisted service state and disk percentages.
   storage diagnostics, and confirmed deletion of retained resources.
 - [ ] Validate the fixed SSM docs, upgrade health, failure reconciliation and
   AWS permissions on a disposable V2 workspace.
-- [ ] Real environment agent-concurrency/rate-limit control after verifying
-  a supported OpenCode interface; arbitrary IAM/network changes remain external.
-- [ ] Trusted publisher provisioning and real phone-only production acceptance.
+- [x] Provider management, fixed inference gateway, local rate control, model discovery, and reported usage.
+- [x] Automatically provisioned signing key, signed catalogue, typed infrastructure controls and rollback.
+- [ ] Live provider-specific tool call and streaming validation, real phone-only production acceptance.
+- [ ] OpenCode agent-task concurrency, exact external-provider cost integration, and separately authorized arbitrary infrastructure changes.
 
 No automatic deployment workflows exist. V1 remains outside the V2 resource
 namespace. Never use live account credentials in local tests or repository files.

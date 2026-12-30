@@ -26,10 +26,10 @@ def api_handler(event, context):
     from clouddev.api import route
     env = os.environ
     store = DynamoStore(boto3.client("dynamodb"), env["TABLE"], env["INSTALLATION"])
-    from clouddev.releases import ReleaseStore
-    releases = ReleaseStore(boto3.client("s3"), env["RELEASE_BUCKET"], env["RELEASE_MODULUS"])
+    from clouddev.releases import from_env
+    releases = from_env(boto3,env)
     from clouddev.usage import usage
-    metrics = lambda: usage(boto3.client("cloudwatch"), boto3.client("budgets"), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc))
+    metrics = lambda: usage(None, boto3.client("budgets"), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc))
     return route(event, store, default_state(env), env["CLIENT_ID"],
                  datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics)
 
@@ -48,8 +48,8 @@ def runner_handler(event, context):
     state = store.read(default_state(env))
     workspace = Workspace(boto3.client("ec2"), boto3.client("ssm"), env, BOOTSTRAP_FILES, boto3.client("budgets"))
     workspace.volume = state.get("volume_id") or env["VOLUME"]
-    from clouddev.releases import ReleaseStore
-    workspace.releases = ReleaseStore(boto3.client("s3"), env["RELEASE_BUCKET"], env["RELEASE_MODULUS"])
+    from clouddev.releases import from_env
+    workspace.releases = from_env(boto3,env)
     try:
         updated = step(state, workspace, datetime.now(timezone.utc))
         updated.pop("runner_error", None)
@@ -64,7 +64,7 @@ def runner_handler(event, context):
         updated = copy.deepcopy(state)
         updated["runner_error"] = "AWS reconciliation failed; check the management logs."
         job = active(updated)
-        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend"}:
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
             job["error"] = "Reconciliation failed; will retry safely."
         if updated != state:
             try:
@@ -78,19 +78,23 @@ def updater_handler(event, context):
     import boto3
     from clouddev.store import DynamoStore, Conflict
     from clouddev.state import active
-    from clouddev.releases import ReleaseStore
+    from clouddev.releases import from_env
     from clouddev.updater import step, ACTIONS
+    from clouddev.infrastructure import step as infra_step, Controls, ACTIONS as INFRA_ACTIONS
     if event.get("source")!="aws.events":
         raise PermissionError("Scheduled invocation required")
     env=os.environ
     store=DynamoStore(boto3.client("dynamodb"),env["TABLE"],env["INSTALLATION"])
     state=store.read(default_state(env))
     job=active(state)
-    if not job or job["action"] not in ACTIONS:
+    if not job or job["action"] not in ACTIONS|INFRA_ACTIONS:
         return {"status":"idle"}
     try:
-        updated=step(state,boto3.client("lambda"),ReleaseStore(boto3.client("s3"),env["RELEASE_BUCKET"],env["RELEASE_MODULUS"]),
-                     {key:env["INSTALLATION_PREFIX"]+key for key in ("api","runner")},datetime.now(timezone.utc))
+        if job["action"] in INFRA_ACTIONS:
+            updated=infra_step(state,Controls(boto3.client("logs"),boto3.client("apigatewayv2"),env["INSTALLATION_PREFIX"],env["HTTP_API"]),from_env(boto3,env),datetime.now(timezone.utc))
+        else:
+            updated=step(state,boto3.client("lambda"),from_env(boto3,env),
+                         {key:env["INSTALLATION_PREFIX"]+key for key in ("api","runner")},datetime.now(timezone.utc))
         if updated!=state:store.write(state,updated)
     except Conflict:
         return {"status":"retry"}

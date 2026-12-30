@@ -279,83 +279,19 @@ code_server=/usr/bin/code-server
 HOME=/root NO_COLOR=1 TERM=dumb "$code_server" --version
 echo "Verified code-server package $code_server_version"
 
-bootstrap_phase=ergo
-echo "Bootstrap stage: ergo"
-# Ergo's official OpenAI-compatible API. Do not expose the EC2 role to dev.
-# The root-owned token service signs a short-lived Bedrock-only API key
-# (IMDSv2 credentials never leave root). Never put it in the dev home or state.
-ergo_unit_requires=""
-ergo_env=""
-if [[ "$enable_ergo" == "true" ]]; then
-  install -d -o root -g root -m 0700 /opt/dev-ergo-token
-  python3 -m venv /opt/dev-ergo-token
-  /opt/dev-ergo-token/bin/python -m pip install --isolated --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: 'aws-bedrock-token-generator==1.1.0'
-  [[ -f /usr/local/sbin/dev-ergo-token.py && ! -L /usr/local/sbin/dev-ergo-token.py ]] || exit 1
-  chmod 0700 /usr/local/sbin/dev-ergo-token.py
-  cat >/etc/systemd/system/dev-ergo-token.service <<UNIT
-[Unit]
-Description=Generate short-lived Ergo Bedrock bearer token
-After=network-online.target dev-imds-guard.service
-Wants=network-online.target
-Requires=dev-imds-guard.service
-Before=dev-opencode.service
-[Service]
-Type=oneshot
-User=root
-Group=root
-UMask=0077
-Environment=HOME=/root
-Environment=AWS_REGION=$region
-ExecStart=/opt/dev-ergo-token/bin/python -I /usr/local/sbin/dev-ergo-token.py $region
-RemainAfterExit=yes
-UNIT
-  # Ergo uses Bedrock implicit prompt caching on this endpoint: do not add
-  # unsupported cache flags or warm the cache with billable bootstrap requests.
-  # Model costs below are USD per million tokens, for OpenCode estimates only.
-  # Write as dev, not root, so a developer-controlled symlink cannot replace
-  # system files. Avoid overwriting an existing user configuration.
-  run_dev install -d -m 0700 "$home/.config/opencode"
-  if [[ ! -e "$home/.config/opencode/opencode.json" ]]; then
-    run_dev tee "$home/.config/opencode/opencode.json" >/dev/null <<JSON
-{
-  "\$schema": "https://opencode.ai/config.json",
-  "autoupdate": false,
-  "provider": {
-    "bedrock-runtime": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Amazon Bedrock",
-      "options": {
-        "baseURL": "https://bedrock-runtime.$region.amazonaws.com/openai/v1",
-        "apiKey": "{env:AWS_BEARER_TOKEN_BEDROCK}"
-      },
-      "models": {
-        "global.amazon.ergo-1.0": {
-          "name": "Ergo 1.0",
-          "limit": { "context": 128000, "output": 8192 },
-          "cost": { "input": 1, "output": 3, "cache_read": 0.03, "cache_write": 1.25 },
-          "options": { "reasoningEffort": "medium" }
-        }
-      }
-    }
-  },
-  "model": "bedrock-runtime/global.amazon.ergo-1.0"
-}
-JSON
-    run_dev chmod 0600 "$home/.config/opencode/opencode.json"
-  else
-    echo "Existing OpenCode configuration preserved; verify its model using docs/ergo.md"
-  fi
-  ergo_unit_requires=$(printf 'Requires=dev-ergo-token.service\nAfter=dev-ergo-token.service')
-  ergo_env="EnvironmentFile=/run/dev-ergo/token.env"
-else
-  run_dev install -d -m 0700 "$home/.config/opencode"
-  if [[ ! -e "$home/.config/opencode/opencode.json" ]]; then
-    run_dev tee "$home/.config/opencode/opencode.json" >/dev/null <<'JSON'
+bootstrap_phase=opencode_config
+echo "Bootstrap stage: opencode settings"
+run_dev install -d -m 0700 "$home/.config/opencode"
+if [[ ! -e "$home/.config/opencode/opencode.json" ]]; then
+  run_dev tee "$home/.config/opencode/opencode.json" >/dev/null <<'JSON'
 {"$schema":"https://opencode.ai/config.json","autoupdate":false}
 JSON
-    run_dev chmod 0600 "$home/.config/opencode/opencode.json"
-  fi
+  run_dev chmod 0600 "$home/.config/opencode/opencode.json"
 fi
+# Managed provider credentials and provider configuration are installed only
+# by the approved fixed SSM provider task. Never inject credentials into dev.
+ergo_unit_requires=""
+ergo_env=""
 
 bootstrap_phase=services
 echo "Bootstrap stage: services"

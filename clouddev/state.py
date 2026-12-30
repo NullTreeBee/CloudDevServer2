@@ -10,10 +10,10 @@ import re
 from datetime import datetime, timezone
 
 # Actions available in the first independently deployable management plane.
-ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume"})
+ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","discover-models"})
 MUTATIONS = frozenset(ACTIONS)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
-APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume"})
+APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure"})
 
 
 def utc_now():
@@ -33,7 +33,9 @@ def checksum(value):
 
 
 def initial_state(config):
-    return {"revision": 0, "config_revision": 0, "config": config, "instance_id": None,
+    from clouddev.providers import initial
+    from clouddev.infrastructure import DEFAULT
+    return {"infra":dict(DEFAULT),"ai":initial(),"revision": 0, "config_revision": 0, "config": config, "instance_id": None,
             "jobs": [], "runtime_start": None, "runtime_month": "",
             "runtime_seconds": 0, "snapshots": []}
 
@@ -76,6 +78,27 @@ def new_request(state, action, job_id, actor, proposed, now):
                     raise ValueError("Changing this setting requires a fresh workspace")
             if proposed["workspace_gb"] < state["config"]["workspace_gb"]:
                 raise ValueError("Cannot shrink workspace storage")
+    elif action in {"update-infrastructure","rollback-infrastructure"}:
+        from clouddev.releases import validate_infrastructure
+        from clouddev.infrastructure import DEFAULT
+        fields={"digest","version","settings"} if action=="update-infrastructure" else {"settings"}
+        if not isinstance(proposed,dict) or set(proposed)!=fields:
+            raise ValueError("Invalid infrastructure change")
+        if action=="update-infrastructure" and not re.fullmatch(r"[0-9a-f]{64}",str(proposed["digest"])):
+            raise ValueError("Use a verified signed release")
+        validate_infrastructure(proposed["settings"])
+        if action=="rollback-infrastructure" and proposed["settings"] not in state.get("infra_history",[]):
+            raise ValueError("No previous infrastructure configuration")
+    elif action=="discover-models":
+        if not state["instance_id"] or state.get("power")!="running" or not isinstance(proposed,dict) or set(proposed)!={"provider"} or proposed["provider"] not in state.get("ai",{}).get("providers",{}):
+            raise ValueError("Connect the provider and start the workspace first")
+    elif action=="configure-providers":
+        from clouddev.providers import initial,proposal
+        if not state["instance_id"] or state.get("power")!="running":
+            raise ValueError("Start your workspace to configure AI providers")
+        if not isinstance(proposed,dict) or set(proposed)!={"config","rotate"}:
+            raise ValueError("Invalid provider configuration")
+        proposed=proposal(state.get("ai",initial()),proposed["config"],proposed["rotate"],proposed["rotate"] is not None)
     elif action in {"delete-backup","delete-retained-volume"}:
         field="snapshot_id" if action=="delete-backup" else "volume_id"
         allowed=state["snapshots"] if action=="delete-backup" else state.get("retained_volumes",[])
@@ -121,13 +144,18 @@ def new_request(state, action, job_id, actor, proposed, now):
         job["plan"] = {
             "id": job_id, "action": action, "instance_id": state["instance_id"],
             "config_revision": state["config_revision"],
-            "current": state["config"], "proposed": proposed,
-            "data_loss": action in {"destroy-workspace","delete-backup","delete-retained-volume"}, "disruption": action in {"configure", "destroy-workspace","update-backend","rollback-backend","update-tool"},
+            "current": state.get("infra",{"log_retention_days":14,"api_rate":10,"api_burst":20}) if action in {"update-infrastructure","rollback-infrastructure"} else state.get("ai",{}) if action=="configure-providers" else state["config"], "proposed": proposed,
+            "data_loss": action in {"destroy-workspace","delete-backup","delete-retained-volume"}, "disruption": action in {"configure", "destroy-workspace","update-backend","rollback-backend","update-tool","configure-providers"},
             "retains_workspace_volume": True,
+            "may_expire_logs":action in {"update-infrastructure","rollback-infrastructure"},
         }
         job["plan_digest"] = checksum(job["plan"])
     out = copy.deepcopy(state)
     out["jobs"] = [job] + out["jobs"][:49]
+    # Large model catalogues and reviewed provider plans must not exceed the
+    # DynamoDB single-item limit. Preserve active plan; prune oldest history.
+    while len(out["jobs"])>1 and len(canonical(out).encode())>260000:
+        out["jobs"].pop()
     return out, job
 
 
@@ -142,7 +170,7 @@ def approve(state, job_id, digest, actor, confirm, now):
     age = (now - datetime.fromisoformat(job["created"])).total_seconds()
     if not 0 <= age <= 1800:
         raise ValueError("Plan expired")
-    if job["action"] in {"destroy-workspace", "restore","delete-backup","delete-retained-volume"} and confirm is not True:
+    if job["action"] in {"destroy-workspace", "restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure"} and confirm is not True:
         raise ValueError("Explicit confirmation required")
     out = copy.deepcopy(state)
     target = active(out)

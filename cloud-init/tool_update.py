@@ -51,13 +51,13 @@ def switch(link,target):
     pending.symlink_to(target)
     os.replace(pending,link)
 
-def update(bucket,region,modulus,digest):
+def update(bucket,region,release_key,digest):
     if os.geteuid()!=0 or not re.fullmatch(r"[0-9a-f]{64}",digest):
         raise ValueError("Invalid update identity")
     import boto3
     with (BASE/"update.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        package=ReleaseStore(boto3.client("s3",region_name=region),bucket,modulus).load(digest)
+        package=ReleaseStore(boto3.client("s3",region_name=region),bucket,kms_modulus(boto3.client("kms",region_name=region),release_key)).load(digest)
         if package["schema"]!=3:
             raise ValueError("Not a workspace tool release")
         tool,version=package["component"],package["tool_version"]

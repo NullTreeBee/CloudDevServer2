@@ -20,11 +20,17 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls.
 - Tailscale key enrollment, private OpenCode, VS Code, browser files and SSH
   instructions, with a guided first-run checklist and private health diagnostics. No public EC2 ingress.
-- Monthly/session runtime protection, cost alert budgets, and model usage
-  telemetry where AWS publishes the corresponding metrics.
+- Monthly/session runtime protection, cost alert budgets, and provider-agnostic
+  AI configuration, managed token usage, and local rate controls.
 - Manual and optional scheduled backups, compute-only destruction with required completed snapshot, restore to
   a new encrypted volume, plus explicit, reviewed deletion of retained disks
   and backups to manage storage costs.
+- Phone-based provider setup for Bedrock, Gemini, OpenAI, Anthropic, OpenRouter,
+  Mistral and DeepSeek; model discovery, default model, protected credentials,
+  configurable simultaneous requests, RPM and conservative TPM.
+- Automatic signed catalogue discovery using an installation-managed KMS
+  signing key, with an explicitly authorized publisher. Signed infrastructure
+  releases can adjust log retention and API throttling with rollback.
 - Signed imports for the controller shell, management API, lifecycle worker,
   OpenCode and VS Code. Backend code is published to a candidate Lambda
   version and smoke checked before switching its live alias. Prior versions
@@ -71,10 +77,12 @@ remaining work and acceptance gates. Routine authorised infrastructure settings
 and signed backend code updates are controller-managed. Changes to IAM
 privileges, region, networking topology, the immutable updater/recovery plane
 and new resource types still require a separately authorized AWS stack update.
-No verified upstream agent-concurrency setting is exposed. The browser file
-manager covers common workspace operations, not full SFTP feature parity.
-Signed packages must come from a trusted publisher; automatic release
-discovery/publishing is not implemented.
+Managed AI request concurrency is not OpenCode agent-task concurrency; direct
+provider logins bypass the gateway. A compatible model must be selected, and
+external provider billing is separate. The browser file manager covers common
+workspace operations, not full SFTP feature parity.
+Signed packages must come from a trusted publisher; the phone discovers and
+installs them, but upstream release creation/signing is not automatic.
 
 The new installation uses a distinct V2 resource namespace. Do not reuse V1's
 identity, role, state, tag or disk. No deployment workflows run automatically.

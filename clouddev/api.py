@@ -55,11 +55,14 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
     path = event.get("rawPath")
     try:
         data = {} if path == "/api/release" or method=="GET" else body_object(event)
-        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop","diagnose")) and path not in {"/api/cancel","/api/stop-now"}
+        recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop","diagnose","discover-models")) and path not in {"/api/cancel","/api/stop-now"}
         actor = actor_from_event(event, client_id, recent=recent, now=now.timestamp())
         state = store.read(default)
         if method == "GET" and path == "/api/status":
             return error_response(200, state)
+        if method=="GET" and path=="/api/catalog":
+            if releases is None:return error_response(503,{"error":"Release catalogue unavailable"})
+            return error_response(200,{"entries":releases.catalog()})
         if method == "GET" and path == "/api/usage":
             if metrics is None:
                 return error_response(503, {"error":"Usage service unavailable"})
@@ -70,12 +73,17 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             if set(data) - {"id", "action", "config", "snapshot_id", "volume_id", "component"}:
                 raise ValueError("Unknown request fields")
             proposed = data.get("config")
-            if data.get("action") == "pair-tailscale":
+            if data.get("action") in {"pair-tailscale","configure-providers"}:
                 raise ValueError("Use the dedicated pairing endpoint")
-            if data.get("action") in {"update-controller","update-backend","update-tool"}:
+            if data.get("action") in {"update-controller","update-backend","update-tool","update-infrastructure"}:
                 raise ValueError("Use signed release upload")
             if data.get("action") == "rollback-controller":
                 proposed = {"digest":state.get("controller_history",["builtin"])[0]} if state.get("controller_history") else None
+            elif data.get("action")=="discover-models":
+                proposed={"provider":data.get("component")}
+            elif data.get("action")=="rollback-infrastructure":
+                history=state.get("infra_history",[])
+                proposed={"settings":history[0]} if history else None
             elif data.get("action") == "rollback-backend":
                 component=data.get("component")
                 history=state.get("backend_history",{}).get(component,[])
@@ -94,21 +102,44 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             if updated != state:
                 store.write(state, updated)
             return error_response(202, {"job": job})
-        if path == "/api/release":
-            if releases is None:
-                raise ValueError("Signed release support unavailable")
-            raw = event.get("body") or ""
-            if not isinstance(raw,str) or len(raw)>260000 or event.get("isBase64Encoded"):
-                raise ValueError("Release too large")
-            upload = json.loads(raw)
-            if set(upload)!={"id","bundle"}:
-                raise ValueError("Invalid release request")
-            verified = releases.stage(upload["bundle"])
-            action="update-backend" if "component" in verified else "update-tool" if "tool" in verified else "update-controller"
-            updated, job = new_request(state, action, upload["id"], actor, verified, now)
-            if updated != state:
-                store.write(state, updated)
-            return error_response(202, {"job":job})
+        if path in {"/api/release","/api/catalog-release"}:
+            if releases is None:raise ValueError("Signed release support unavailable")
+            if path=="/api/catalog-release":
+                if set(data)!={"id","digest"}:raise ValueError("Invalid catalog request")
+                verified=releases.listed(data["digest"]);job_id=data["id"]
+            else:
+                raw=event.get("body") or ""
+                if not isinstance(raw,str) or len(raw)>260000 or event.get("isBase64Encoded"):
+                    raise ValueError("Release too large")
+                upload=json.loads(raw)
+                if set(upload)!={"id","bundle"}:raise ValueError("Invalid release request")
+                verified=releases.stage(upload["bundle"]);job_id=upload["id"]
+            if "infrastructure" in verified:
+                action="update-infrastructure"
+                verified={"digest":verified["digest"],"version":verified["version"],"settings":verified["infrastructure"]}
+            else:action="update-backend" if "component" in verified else "update-tool" if "tool" in verified else "update-controller"
+            updated,job=new_request(state,action,job_id,actor,verified,now)
+            if updated!=state:store.write(state,updated)
+            return error_response(202,{"job":job})
+        if path == "/api/providers":
+            import re
+            from clouddev.providers import initial,proposal
+            if set(data)!={"id","config","rotate","key"} or secure_parameters is None:
+                raise ValueError("Invalid provider request")
+            key=data["key"]
+            if key is not None and (not isinstance(key,str) or not re.fullmatch(r"[!-~]{8,512}",key)):
+                raise ValueError("Enter a valid provider API key")
+            proposed=proposal(state.get("ai",initial()),data["config"],data["rotate"],key is not None)
+            updated,job=new_request(state,"configure-providers",data["id"],actor,proposed,now)
+            if updated==state:return error_response(202,{"job":job})
+            name=f"/clouddev2/{installation}/providers/stage/{job['id']}"
+            if key is not None:
+                secure_parameters.put_parameter(Name=name,Value=key,Type="SecureString",Overwrite=False)
+            try:store.write(state,updated)
+            except Conflict:
+                if key is not None:secure_parameters.delete_parameter(Name=name)
+                raise
+            return error_response(202,{"job":job})
         if path == "/api/pair":
             import re
             if set(data) != {"id", "key"} or secure_parameters is None:
@@ -146,8 +177,10 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
                 raise ValueError("Invalid cancellation")
             pending=active(state)
             store.write(state, cancel(state, data["id"]))
-            if pending and pending["action"]=="pair-tailscale" and secure_parameters:
-                try:secure_parameters.delete_parameter(Name=f"/clouddev2/{installation}/pair/{pending['id']}")
+            if pending and pending["action"] in {"pair-tailscale","configure-providers"} and secure_parameters:
+                try:
+                    prefix="pair" if pending["action"]=="pair-tailscale" else "providers/stage"
+                    secure_parameters.delete_parameter(Name=f"/clouddev2/{installation}/{prefix}/{pending['id']}")
                 except Exception:pass
             return error_response(202, {"accepted": True})
         return error_response(404, {"error": "Not found"})

@@ -18,8 +18,8 @@ def serve(event, context):
         else:
             try:
                 import boto3
-                from clouddev.releases import ReleaseStore, FILES
-                releases=ReleaseStore(boto3.client("s3"),os.environ["RELEASE_BUCKET"],os.environ["RELEASE_MODULUS"])
+                from clouddev.releases import from_env, FILES
+                releases=from_env(boto3,os.environ)
                 requested=(event.get("queryStringParameters") or {}).get("release")
                 if requested and path != "/":
                     digest=requested

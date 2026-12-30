@@ -53,19 +53,23 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
   const box=element("div","","job");box.append(element("h3",actions[job.action]||job.action),element("p",job.status+" · "+job.step));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
     const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+(job.plan.current[k]??"—")+" → "+v).join("\n"):"";
-    if(details)box.append(element("div",details,"changes"));
+    if(["configure-providers","update-infrastructure","rollback-infrastructure"].includes(job.action)){
+      box.append(element("div","Current:\n"+JSON.stringify(job.plan.current,null,2)+"\n\nProposed:\n"+JSON.stringify(job.plan.proposed.config||job.plan.proposed.settings||job.plan.proposed,null,2),"changes"));
+      if(job.action==="configure-providers")box.append(element("p","OpenCode may restart. The provider key is not included in the plan."));
+      if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
+    }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
     const row=element("div","","actions"), approve=element("button","Approve plan","primary"),cancel=element("button","Cancel");
-    approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
+    approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
     cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(approve,cancel);box.append(row);
   } else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)))){
     const cancel=element("button","Cancel");cancel.onclick=()=>mutate("cancel",{id:job.id});box.append(cancel);
@@ -76,8 +80,8 @@ const fields=[
  ["instance_type","Instance type","select",["m7i-flex.large","t3a.medium","t3a.large","t3a.xlarge","t3a.2xlarge","t3.medium","t3.large","t3.xlarge","t3.2xlarge"]],
  ["root_gb","Root disk (GiB)","number",20,16384],["workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
  ["max_session_hours","Session limit (hours)","number",1,24],["monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
- ["monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["ergo_monthly_budget_usd","Ergo alert (USD)","number",1,100000],
- ["enable_ergo","Enable Ergo (if authorized at install)","checkbox"],["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30]
+ ["monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["ergo_monthly_budget_usd","Bedrock alert (USD)","number",1,100000],
+ ["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30]
 ];
 let renderedConfigRevision=null;
 function renderConfig(){
@@ -127,16 +131,19 @@ function render(){
   }
   $("stop-now").hidden=!(!!live&&["running","pending","stopping"].includes(power)||live?.action==="install");
   $("stop-now").disabled=!!state.stop_requested;
-  $("setup-panel").hidden=!!state.tailnet_dns;
-  $("setup-step").textContent=!state.instance_id?"1. Review settings, then install your workspace.":power!=="running"?"2. Start the workspace before private enrollment.":"2. Enroll Tailscale to unlock OpenCode, VS Code, files and SSH.";
+  $("setup-panel").hidden=!!state.tailnet_dns&&!!state.ai?.default;
+  $("setup-step").textContent=!state.instance_id?"1. Review settings, then install your workspace.":power!=="running"?"2. Start the workspace before private enrollment.":state.tailnet_dns?"3. Connect an AI provider and choose your default model.":"2. Enroll Tailscale to unlock OpenCode, VS Code, files and SSH.";
   $("setup-next").disabled=!!live||["pending","stopping"].includes(power);
-  $("setup-next").onclick=()=>{if(!state.instance_id)document.querySelector('[data-page="settings"]').click();else if(power==="stopped")submitJob("start");else document.querySelector('[data-page="workspace"]').click();};
+  $("setup-next").onclick=()=>{if(!state.instance_id)document.querySelector('[data-page="settings"]').click();else if(power==="stopped")submitJob("start");else document.querySelector(state.tailnet_dns?'[data-page="ai"]':'[data-page="workspace"]').click();};
   const versions=state.backend_versions||{},history=state.backend_history||{};
   $("backend-versions").textContent="API Lambda: "+(versions.api||"built-in")+" · Worker Lambda: "+(versions.runner||"built-in");
   $("rollback-api").disabled=!!live||!history.api?.length;
   $("rollback-runner").disabled=!!live||!history.runner?.length;
   $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled");
   if(state.diagnostics)$("diagnostics").textContent=Object.entries(state.diagnostics).map(([key,value])=>key+": "+value).join(" · ");
+  $("rollback-infra").disabled=!!live||!state.infra_history?.length;
+  $("infrastructure-version").textContent="Infrastructure settings: "+(state.infra?.log_retention_days||14)+" days logs · "+(state.infra?.api_rate||10)+" requests/sec API";
+  renderAi(live,power);
   $("rollback-controller").disabled=!!live||!state.controller_history?.length;
   $("controller-version").textContent=state.controller_release==="builtin"||!state.controller_release?"Built-in controller":state.controller_release.slice(0,12);
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
@@ -146,15 +153,87 @@ function render(){
   });
   renderConfig();
 }
+const providerNames={bedrock:"Amazon Bedrock",gemini:"Google Gemini",openai:"OpenAI",anthropic:"Anthropic",openrouter:"OpenRouter",mistral:"Mistral",deepseek:"DeepSeek"};
+const aiConfig=()=>structuredClone(state.ai||{providers:{},default:null,concurrency:2,rpm:30,tpm:120000});
+function sendAi(config,rotate=null,key=null){return mutate("providers",{id:crypto.randomUUID(),config,rotate,key});}
+let aiRendered="";
+function loadProviderForm(){
+  const name=$("provider-name").value,ai=aiConfig(),item=ai.providers[name];
+  $("provider-models").value=(item?.models||[]).join(", ");
+  $("provider-context").value=item?.context||128000;$("provider-output").value=item?.output||8192;
+  $("provider-key").value="";
+  $("provider-key-label").hidden=name==="bedrock";
+  $("provider-help").textContent=name==="bedrock"?"Uses the installation's Bedrock inference role. Choose Chat Completions-compatible model IDs.":"Enter a restricted API key issued by "+providerNames[name]+". Connect first, then discover models.";
+  renderDiscovered();
+}
+function renderDiscovered(){
+  const list=$("discovered-models"),value=list.value,name=$("provider-name").value,models=state.model_catalog?.[name]||[];
+  list.replaceChildren(element("option",models.length?"Choose a discovered model":"No catalogue fetched yet"));
+  list.firstChild.value="";
+  for(const model of models){const option=element("option",model);option.value=model;list.append(option);}
+  if(models.includes(value))list.value=value;
+  $("add-discovered").disabled=!models.length;
+}
+function renderAi(live,power){
+  const ai=aiConfig(),editable=!live&&power==="running";
+  $("ai-state").textContent=editable?(Object.keys(ai.providers).length?"Manage provider credentials and models.":"Connect a provider to start using AI."):"Start the workspace and wait for active operations to finish.";
+  $("save-provider").disabled=!editable;$("save-ai-limits").disabled=!editable;
+  const list=$("provider-list");list.replaceChildren();
+  for(const [name,item] of Object.entries(ai.providers)){
+    const row=element("div","","job");row.append(element("h3",providerNames[name]||name),element("p",item.models.join(", ")||"No models selected"));
+    const edit=element("button","Edit"),discover=element("button","Discover models"),remove=element("button","Disconnect","danger");
+    for(const b of [edit,discover,remove])b.disabled=!editable;
+    edit.onclick=()=>{$("provider-name").value=name;loadProviderForm();$("provider-form").scrollIntoView({block:"start"});};
+    discover.onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"discover-models",component:name});
+    remove.onclick=()=>{if(!confirm("Disconnect "+providerNames[name]+"? This removes the managed credential."))return;const next=aiConfig();delete next.providers[name];if(next.default?.startsWith(name+"/"))next.default=null;sendAi(next);};
+    const buttons=element("div","","actions");buttons.append(edit,discover,remove);row.append(buttons);list.append(row);
+  }
+  const fingerprint=JSON.stringify(ai);
+  if(fingerprint!==aiRendered){
+    aiRendered=fingerprint;const select=$("default-model");select.replaceChildren(element("option","No managed default"));select.firstChild.value="";
+    for(const [name,item] of Object.entries(ai.providers))for(const model of item.models){const option=element("option",providerNames[name]+" / "+model);option.value=name+"/"+model;select.append(option);}
+    select.value=ai.default||"";$("ai-concurrency").value=ai.concurrency;$("ai-rpm").value=ai.rpm;$("ai-tpm").value=ai.tpm;
+    loadProviderForm();
+  }
+  renderDiscovered();
+  const usage=state.ai_usage;
+  const summary=usage?Object.entries(usage.providers||{}).map(([name,v])=>providerNames[name]+": "+v.requests+" requests · "+v.reported_input_tokens+" input / "+v.reported_output_tokens+" output tokens · "+v.throttled+" upstream throttles ("+v.reported_requests+" requests reported token usage)").join("\n")||"No usage recorded":"Usage refreshes while the workspace is running.";
+  $("managed-usage").textContent=summary;
+  $("ai-usage").textContent=summary;
+}
+$("provider-name").onchange=loadProviderForm;
+$("add-discovered").onclick=()=>{const field=$("provider-models"),selected=$("discovered-models").value;if(selected)field.value=[...new Set([...field.value.split(",").map(s=>s.trim()).filter(Boolean),selected])].join(", ");};
+$("provider-form").onsubmit=e=>{
+ e.preventDefault();const next=aiConfig(),name=$("provider-name").value,input=$("provider-key"),key=input.value.trim()||null;
+ input.value="";const models=[...new Set($("provider-models").value.split(",").map(s=>s.trim()).filter(Boolean))];
+ if(name!=="bedrock"&&!next.providers[name]&&!key){notice("Enter a key to connect this provider.");return;}
+ next.providers[name]={models,context:Number($("provider-context").value),output:Number($("provider-output").value)};
+ if((!next.default||next.default.startsWith(name+"/")&&!models.includes(next.default.slice(name.length+1))))next.default=models.length?name+"/"+models[0]:null;
+ sendAi(next,name!=="bedrock"&&key?name:null,name!=="bedrock"?key:null);
+};
+$("ai-limits").onsubmit=e=>{e.preventDefault();const next=aiConfig();next.default=$("default-model").value||null;next.concurrency=Number($("ai-concurrency").value);next.rpm=Number($("ai-rpm").value);next.tpm=Number($("ai-tpm").value);sendAi(next);};
+let catalogChecked=0;
+async function checkCatalog(){
+  if(!token)return;
+  $("catalog-status").textContent="Checking verified release catalogue…";
+  try{
+    const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();catalogChecked=Date.now();
+    $("catalog-status").textContent=result.entries.length?"Signed releases":"No signed releases published yet.";
+    for(const item of result.entries){
+      const row=element("div","","job");row.append(element("h3",item.component+" · "+item.version),element("p",item.summary));
+      const b=element("button","Review update","primary");b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});row.append(b);list.append(row);
+    }
+  }catch(e){$("catalog-status").textContent="Could not verify release catalogue: "+e.message;}
+}
+$("check-updates").onclick=checkCatalog;
+$("rollback-infra").onclick=()=>submitJob("rollback-infrastructure");
+
 async function refreshUsage(){
   if(Date.now()-usageAt<300000)return;
   usageAt=Date.now();try{
     const u=await api("usage");const cost=u.costs?.total;
     $("actual-spend").textContent=cost?.actual!=null?"$"+Number(cost.actual).toFixed(2)+" reported · not a cap":"Spend unavailable · not a cap";
-    const m=u.model||{};const inputs=m.InputTokenCount,outputs=m.OutputTokenCount,peak=m.EstimatedTPMQuotaUsage;
-    $("ai-usage").textContent=(inputs==null&&outputs==null&&peak==null)?"No model-level telemetry available":
-      "Input: "+(inputs==null?"—":Math.round(inputs).toLocaleString())+" · Output: "+(outputs==null?"—":Math.round(outputs).toLocaleString())+" · peak estimated TPM: "+(peak==null?"—":Math.round(peak).toLocaleString());
-  }catch(e){$("ai-usage").textContent="Usage unavailable";}
+  }catch(e){$("actual-spend").textContent="Spend unavailable · not a cap";}
 }
 async function refresh() {
   if(!token||updating)return;updating=true;
@@ -170,7 +249,7 @@ for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mu
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
 $("stop-now").onclick=()=>mutate("stop-now",{});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};
-document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");});
+document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");if(b.dataset.page==="maintenance"&&Date.now()-catalogChecked>300000)checkCatalog();});
 try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}
 if(!location.pathname.startsWith("/recovery")&&"serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 setInterval(refresh,10000);

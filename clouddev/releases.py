@@ -1,6 +1,6 @@
 """Signed controller-shell release format.
 
-A trusted publisher's RSA-3072+ public modulus is pinned at installation.
+An installation-specific KMS RSA signing key supplies the trusted public modulus.
 No user-supplied URL, zip extraction, executable command or private key is
 accepted. Signature is strict RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017).
 Packages can update the browser shell or one pre-authorized backend component.
@@ -19,7 +19,65 @@ MAX_BYTES = 180000
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 
 
+# Strict minimal DER reader for KMS GetPublicKey SubjectPublicKeyInfo (RSA).
+# Reject unexpected algorithm, exponent, trailing bytes and modulus length.
+_PUBLIC_KEYS={}
+def kms_modulus(client,key):
+    if key in _PUBLIC_KEYS:return _PUBLIC_KEYS[key]
+    result=client.get_public_key(KeyId=key)
+    if result.get("KeyUsage")!="SIGN_VERIFY" or result.get("KeySpec") not in {"RSA_3072","RSA_4096"} or "RSASSA_PKCS1_V1_5_SHA_256" not in result.get("SigningAlgorithms",[]):
+        raise ValueError("Unexpected signing key")
+    def tlv(data,offset,tag):
+        if offset+2>len(data) or data[offset]!=tag:raise ValueError("Invalid public key")
+        length=data[offset+1];offset+=2
+        if length&128:
+            count=length&127
+            if not 1<=count<=4 or offset+count>len(data):raise ValueError("Invalid DER length")
+            length=int.from_bytes(data[offset:offset+count],"big");offset+=count
+        end=offset+length
+        if end>len(data):raise ValueError("Truncated public key")
+        return data[offset:end],end
+    outer,end=tlv(result["PublicKey"],0,0x30)
+    if end!=len(result["PublicKey"]):raise ValueError("Invalid key envelope")
+    algo,offset=tlv(outer,0,0x30)
+    if algo!=bytes.fromhex("06092a864886f70d0101010500"):raise ValueError("Not an RSA key")
+    bits,end=tlv(outer,offset,0x03)
+    if end!=len(outer) or bits[:1]!=b"\x00":raise ValueError("Invalid RSA bit string")
+    rsa,end=tlv(bits,1,0x30)
+    if end!=len(bits):raise ValueError("Invalid RSA key")
+    n,offset=tlv(rsa,0,0x02);e,end=tlv(rsa,offset,0x02)
+    if end!=len(rsa) or int.from_bytes(e,"big")!=65537:raise ValueError("Unexpected RSA exponent")
+    n=int.from_bytes(n,"big")
+    if n.bit_length() not in {3072,4096}:raise ValueError("Unexpected key size")
+    value=format(n,"x");_PUBLIC_KEYS[key]=value
+    return value
+
+def from_env(boto3,env):
+    return ReleaseStore(boto3.client("s3"),env["RELEASE_BUCKET"],lambda:kms_modulus(boto3.client("kms"),env["RELEASE_KEY"]))
+
+def metadata(digest,package):
+    result={"digest":digest,"version":package["version"]}
+    if package["schema"]==2:result["component"]=package["component"]
+    elif package["schema"]==3:result.update(tool=package["component"],tool_version=package["tool_version"])
+    elif package["schema"]==4:result["infrastructure"]=package["settings"]
+    elif package["schema"]!=1:raise ValueError("Not an installable release")
+    return result
+
+def component_of(package):
+    return {1:"controller",2:package.get("component"),3:package.get("component"),4:"infrastructure"}.get(package["schema"])
+
+def validate_infrastructure(settings):
+    if not isinstance(settings,dict) or set(settings)!={"log_retention_days","api_rate","api_burst"}:
+        raise ValueError("Invalid infrastructure settings")
+    if settings["log_retention_days"] not in {7,14,30,60,90,180} or type(settings["log_retention_days"]) is not int:
+        raise ValueError("Invalid log retention")
+    if type(settings["api_rate"]) is not int or type(settings["api_burst"]) is not int or not 1<=settings["api_rate"]<=100 or not settings["api_rate"]<=settings["api_burst"]<=200:
+        raise ValueError("Invalid API throttle")
+    return settings
+
+
 def validate_release(bundle, public_modulus):
+    if callable(public_modulus):public_modulus=public_modulus()
     if not isinstance(public_modulus,str) or not re.fullmatch(r"[0-9a-f]{768,1024}", public_modulus):
         raise ValueError("Release signing key not configured")
     if not isinstance(bundle,dict) or set(bundle)!={"payload","signature"}:
@@ -73,6 +131,17 @@ def validate_release(bundle, public_modulus):
             raise ValueError("Invalid tool version")
         if not isinstance(package["sha256"],str) or not re.fullmatch(r"[0-9a-f]{64}",package["sha256"]):
             raise ValueError("Invalid artifact checksum")
+    elif package["schema"]==4:
+        if set(package)!={"schema","version","api_version","settings"}:raise ValueError("Invalid infrastructure release")
+        validate_infrastructure(package["settings"])
+    elif package["schema"]==5:
+        if set(package)!={"schema","version","api_version","entries"} or not isinstance(package["entries"],list) or len(package["entries"])>30:
+            raise ValueError("Invalid release catalogue")
+        found=set()
+        for entry in package["entries"]:
+            if not isinstance(entry,dict) or set(entry)!={"digest","component","version","summary"} or entry["component"] not in {"controller","api","runner","opencode","code-server","infrastructure"} or not isinstance(entry["digest"],str) or not re.fullmatch(r"[0-9a-f]{64}",entry["digest"]) or not isinstance(entry["version"],str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",entry["version"]) or not isinstance(entry["summary"],str) or len(entry["summary"])>500 or entry["digest"] in found:
+                raise ValueError("Invalid release catalogue entry")
+            found.add(entry["digest"])
     else:
         raise ValueError("Unknown release schema")
     return hashlib.sha256(data).hexdigest(),package
@@ -84,16 +153,31 @@ class ReleaseStore:
 
     def stage(self,bundle):
         digest,package=validate_release(bundle,self.modulus)
+        result=metadata(digest,package)
         body=json.dumps(bundle,separators=(",",":")).encode()
         # Key is content-addressed. A later read verifies the signature and hash again.
         self.client.put_object(Bucket=self.bucket,Key="releases/"+digest+".json",Body=body,
                                ContentType="application/json",ServerSideEncryption="AES256")
-        result={"digest":digest,"version":package["version"]}
-        if package["schema"]==2:
-            result.update(component=package["component"])
-        elif package["schema"]==3:
-            result.update(tool=package["component"],tool_version=package["tool_version"])
         return result
+
+    def catalog(self):
+        try:
+            obj=self.client.get_object(Bucket=self.bucket,Key="catalog.json")
+        except Exception as exc:
+            if getattr(exc,"response",{}).get("Error",{}).get("Code") in {"NoSuchKey","404","NotFound"}:
+                return []
+            raise
+        _,package=validate_release(json.loads(obj["Body"].read(MAX_BYTES*2)),self.modulus)
+        if package["schema"]!=5:raise ValueError("Not a signed release catalogue")
+        return package["entries"]
+
+    def listed(self,digest):
+        entry=next((e for e in self.catalog() if e["digest"]==digest),None)
+        if entry is None:raise ValueError("Release no longer in the signed catalogue")
+        package=self.load(digest)
+        if component_of(package)!=entry["component"] or package["version"]!=entry["version"]:
+            raise ValueError("Release does not match catalogue")
+        return metadata(digest,package)
 
     def load(self,digest):
         if not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):

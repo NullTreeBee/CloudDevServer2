@@ -10,9 +10,14 @@ digraph CloudDevServer {
     api [label="JWT API · live alias\nImmutable recovery API"];
     jobs [label="DynamoDB\nConfiguration + durable jobs"];
     engine [label="EventBridge + Lambda\nScoped runner · live alias"];
-    private [label="Private S3\nSigned release packages"];
-    updater [label="Immutable updater\nCandidate health + alias rollback"];
+    private [label="Private S3\nSigned catalogue + packages"];
+    updater [label="Immutable updater\nCandidate health + rollback
+Log / API controls"];
+    key [label="KMS signing key\nPublisher only signs"];
+    secrets [label="SSM SecureString\nProvider credentials"];
     {rank=same; controller; auth;}
+    key -> private [label="Signed releases"];
+    api -> secrets [label="Stage credentials"];
     controller -> api [label="Requests"];
     auth -> api [label="Authentication"];
     api -> jobs;
@@ -30,7 +35,12 @@ digraph CloudDevServer {
     tools [label="OpenCode · VS Code · Files · SSH\nRootless tools"];
     ec2 -> disk;
     ec2 -> tools;
+    gateway [label="Local AI gateway\nModel allowlist + rate controls"];
+    tools -> gateway;
   }
+  models [label="Bedrock · Gemini · OpenAI\nAnthropic · OpenRouter · Mistral · DeepSeek",fillcolor="#ffffff"];
+  gateway -> models [label="HTTPS inference"];
+  secrets -> gateway [label="Root fixed SSM task"];
   tailnet [label="Tailscale\nPrivate access", fillcolor="#e2e8f0"];
   mobile -> controller [label="HTTPS"];
   mobile -> auth;
