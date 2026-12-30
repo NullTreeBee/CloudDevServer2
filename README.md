@@ -1,53 +1,76 @@
 # CloudDevServer 2.0
 
-A self-hosted, mobile-first cloud development platform. The goal is to run and
-manage a private AWS development workspace using only a phone, without requiring
-a GitHub account, laptop, local Terraform installation or permanent AWS API key.
+A self-hosted, mobile-first AWS development platform. Manage an on-demand
+private workspace from a phone, without a GitHub runtime dependency, local
+Terraform installation or AWS access keys.
 
-**Status: early development; not installable yet.** The first commit implements
-the portable configuration and lifecycle rules and ports two existing workspace
-components. It does not provision AWS resources, expose a controller, or perform
-deployments.
+**Status: implementation preview, not a production-verified release.** The
+installer builds a real AWS management plane; local tests use mocked AWS
+responses. No live AWS deployment, IAM verification, iPhone acceptance test, or
+Tailscale pairing test has been performed. Keep V1 running unchanged.
 
-## Intended experience
+## What is implemented
 
-- One-time AWS authorization in a mobile browser; then a guided setup wizard.
-- Install, start, stop, configure, update, back up, restore, rebuild and destroy
-  the workspace from the controller, even when compute is stopped.
-- Access OpenCode, VS Code, Shellfish/SSH, files and previews privately over
-  Tailscale. AI providers are configurable; Ergo is opt-in.
-- Review a plan before mutations, track progress after closing the app, and
-  recover from a failed update without a laptop.
-- A phone-friendly CLI is optional and uses the same management API.
-- GitHub is optional for users' source control and for this project's development,
-  not a deployment or runtime dependency.
+- Independent HTTPS, installable browser controller with Cognito MFA, no public
+  registration and administrator-only management API.
+- Durable jobs, configuration revisions, reviewed plan summaries and progress
+  after the phone disconnects.
+- On-demand EC2 provisioning, power control, encrypted persistent workspace
+  storage, storage growth and instance-type configuration. Bootstrap reuses V1
+  OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls.
+- Tailscale key enrollment, private OpenCode and VS Code connections and SSH
+  instructions. No public EC2 ingress.
+- Monthly/session runtime protection, cost alert budgets, and model usage
+  telemetry where AWS publishes the corresponding metrics.
+- Backup, compute-only destruction with required completed snapshot, restore to
+  a new encrypted volume, and controller UI release import/rollback with a
+  pinned publisher signature and built-in recovery view.
+- Optional CLI using the same API and short-lived Cognito tokens.
+
+## Install from your phone (preview)
+
+Read [the installation and acceptance guide](docs/install.md) before introducing
+new AWS resources. Download the generated
+[CloudFormation installer](installer/clouddev2-bootstrap.json) to Files, upload
+it in the AWS CloudFormation console and review the parameters and permissions.
+The installer does not require GitHub credentials. Initial AWS authorization
+and Tailscale policy approval are still required.
 
 ## Architecture
 
-![Target architecture for CloudDevServer 2.0](docs/architecture.png)
+![CloudDevServer 2.0 architecture](docs/architecture.png)
 
-Target architecture, not deployed. The public HTTPS controller shell would
-require explicit security review before enabling it; all management operations
-must authenticate, and development services remain private.
-
-See [architecture and roadmap](docs/architecture.md) for the boundaries,
-security requirements, acceptance criteria and implementation sequence.
+The management plane is independent of EC2. This implementation uses API
+Gateway + Lambda for the static controller and scheduled, typed AWS operations
+instead of the earlier proposed CloudFront/CodeBuild/Terraform architecture.
+It avoids giving the browser or development host a general infrastructure
+deployment role. The controller login endpoint is public HTTPS; development
+services remain private behind Tailscale.
 
 ## Development
 
-Python 3.12+; the initial tests use only the standard library:
-
 ```sh
 python3 -m unittest discover -s tests -v
+python3 tools/build.py
+node --check controller/app.js
+bash -n cloud-init/bootstrap.sh
 ```
 
-V2 is developed separately from CloudDevServer V1. Do not reuse V1's resource
-names, deployment roles, state keys, credentials or controller identity. No
-automated deployment workflows are enabled here.
+Optional browser smoke test (requires Playwright and a working Chromium binary):
+`node tests/ui-smoke.cjs`. The current execution environment lacks Chromium,
+so this test has not passed yet.
+
+See [architecture and roadmap](docs/architecture.md) for current boundaries,
+remaining work and acceptance gates. Backend/Lambda/IAM infrastructure release
+updates, automated snapshot scheduling, automatic tool-version upgrades and a
+complete file explorer are not yet implemented in the controller. The
+controller-shell signed update is not a general infrastructure updater.
+
+The new installation uses a distinct V2 resource namespace. Do not reuse V1's
+identity, role, state, tag or disk. No deployment workflows run automatically.
 
 ## Source reuse
 
-The local runtime meter and Ergo token helper, and their corresponding tests,
-were ported from NullTreeBee/CloudDevServer at commit
-9de0143c059a08cfec70ad7508092b3b78eb7966. They are not wired into a V2
-installation yet.
+Workspace bootstrap, runtime meter, Ergo token helper and corresponding tests
+were adapted from NullTreeBee/CloudDevServer. The runtime/Ergo helpers and tests
+were originally ported from commit 9de0143c059a08cfec70ad7508092b3b78eb7966.

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1118"><title>CloudDevServer</title>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body>
+<header><div class="brand"><span class="logo" aria-hidden="true">⌘</span><div>CloudDevServer<small id="installation">Management controller</small></div></div><button id="signout" class="quiet" hidden>Sign out</button></header>
+<main>
+<section id="login" class="hero"><h1>Your development workspace.</h1><p>Manage your private cloud server from anywhere.</p><button id="signin" class="primary">Sign in securely</button><p id="login-error" role="alert"></p></section>
+<section id="dashboard" hidden>
+<div id="notice" role="status" class="notice" hidden></div>
+<section class="page" id="overview">
+<div class="section-heading"><div><span class="eyebrow">WORKSPACE</span><h1 id="power">Loading…</h1></div><span class="pill" id="connection">Connecting</span></div>
+<div class="panel power-card"><div><h2>Server control</h2><p id="server-detail">Loading status…</p></div><div class="actions"><button class="primary" data-action="install">Install</button><button class="primary" data-action="start">Start</button><button data-action="stop">Stop</button></div></div>
+<div class="grid"><div class="panel metric"><span>Monthly runtime</span><strong id="runtime">—</strong><small id="runtime-limit"></small><progress id="runtime-progress" max="100"></progress></div><div class="panel metric"><span>Budget alert</span><strong id="budget">—</strong><small id="actual-spend">Not a spending cap</small></div></div>
+<div class="panel"><h2>AI usage · last 24 hours</h2><p id="ai-usage">Loading usage…</p></div><div class="panel"><h2>Active operation</h2><div id="active-job" class="empty">No operation running.</div></div>
+</section>
+<section class="page" id="workspace" hidden><h1>Workspace</h1><div class="panel"><h2>Private connections</h2><p>Connect through Tailscale. No public inbound access is opened.</p><div id="links"></div><form id="pair-form"><p>Generate a one-use auth key for the <code>tag:clouddev2-server</code> workspace in Tailscale. Enable HTTPS certificates and allow your account to access that tag over HTTPS and SSH.</p><label for="pair-key">Tailscale auth key</label><input id="pair-key" type="password" autocomplete="off" required placeholder="tskey-auth-…"><button class="primary" type="submit">Enroll workspace</button></form><a href="https://tailscale.com/download" target="_blank" rel="noreferrer">Get Tailscale</a></div><div class="panel"><h2>Shellfish / SSH</h2><p>Use your server's Tailscale DNS name, port <b>22</b>, username <b>dev</b>, with your tailnet SSH policy.</p><p>Files are in the development user's workspace. To retrieve your app-specific passwords after pairing, open the private SSH terminal and run <code>cat ~/.config/dev-platform/web.env</code>. Never paste the output into chat.</p></div></section>
+<section class="page" id="settings" hidden><h1>Configuration</h1><p>Review changes before applying. Some settings require a fresh workspace.</p><form id="config-form" class="panel fields"></form></section>
+<section class="page" id="maintenance" hidden><h1>Maintenance</h1><div class="panel"><h2>Backups</h2><p>Stop the workspace before making a consistent EBS snapshot.</p><button data-action="backup">Create backup</button><div id="snapshots" class="list"></div><p>Restore after destroying compute. A new data volume is created; the previous volume is retained and continues to incur storage charges.</p></div><div class="panel"><h2>Rebuild</h2><p>Compute teardown takes a backup and keeps the data volume. Install again after teardown.</p><button data-action="destroy-workspace" class="danger">Destroy compute</button></div><div class="panel"><h2>Controller updates</h2><p id="controller-version">Built-in controller</p><form id="release-form"><p>Import a signed browser controller release from Files. The configured publisher's signature is checked before activation.</p><input type="file" id="release-file" accept=".json,application/json" required><button type="submit">Review controller update</button></form><p><button id="rollback-controller">Roll back controller</button></p><a href="/recovery">Built-in recovery controller</a><p>Backend and IAM changes still require an authorized AWS stack update.</p></div></section>
+<section class="page" id="activity" hidden><h1>Activity</h1><div id="history" class="list"></div></section>
+</section>
+</main>
+<nav id="navigation" hidden aria-label="Main navigation">
+<button data-page="overview" aria-current="page"><span>◉</span>Overview</button><button data-page="workspace"><span>▣</span>Workspace</button><button data-page="settings"><span>⚙</span>Settings</button><button data-page="maintenance"><span>↻</span>Maintain</button><button data-page="activity"><span>≡</span>Activity</button>
+</nav>
+</body></html>

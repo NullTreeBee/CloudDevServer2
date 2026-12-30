@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Generate a self-contained AWS CloudFormation installer; no AWS/network calls."""
+import base64
+import gzip
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist"
+
+
+def ref(v): return {"Ref": v}
+def get(v, attr): return {"Fn::GetAtt": [v, attr]}
+def sub(v): return {"Fn::Sub": v}
+def iff(condition, yes, no): return {"Fn::If": [condition, yes, no]}
+def resource(kind, props, **extra): return {"Type": kind, "Properties": props, **extra}
+def arn(service, suffix): return sub("arn:${AWS::Partition}:" + service + ":${AWS::Region}:${AWS::AccountId}:" + suffix)
+def policy(action, resource="*", condition=None):
+    out = {"Effect": "Allow", "Action": action, "Resource": resource}
+    if condition: out["Condition"] = condition
+    return out
+
+
+def role(service, statements, managed=None):
+    props = {"AssumeRolePolicyDocument": {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Principal": {"Service": service}, "Action": "sts:AssumeRole"}]},
+        "Policies": [{"PolicyName": "CloudDevPermissions", "PolicyDocument": {
+            "Version": "2012-10-17", "Statement": statements}}]}
+    if managed: props["ManagedPolicyArns"] = managed
+    return resource("AWS::IAM::Role", props)
+
+
+def bundle(modules, entry, extras=None):
+    """Only build-time repository sources. No dynamic loading of untrusted code."""
+    sources = {name: (ROOT / "clouddev" / (name + ".py")).read_text() for name in modules}
+    payload = base64.b64encode(gzip.compress(json.dumps(sources).encode(), mtime=0)).decode()
+    constants = base64.b64encode(gzip.compress(json.dumps(extras or {}).encode(), mtime=0)).decode()
+    return (
+        "import base64,gzip,json,sys,types\n"
+        f"_sources=json.loads(gzip.decompress(base64.b64decode({payload!r})))\n"
+        f"_extras=json.loads(gzip.decompress(base64.b64decode({constants!r})))\n"
+        "_package=types.ModuleType('clouddev');_package.__path__=[];sys.modules['clouddev']=_package\n"
+        "for _name,_source in _sources.items():\n"
+        "    _module=types.ModuleType('clouddev.'+_name);sys.modules[_module.__name__]=_module;setattr(_package,_name,_module)\n"
+        "    _module.__dict__.update(_extras);exec(compile(_source,_name+'.py','exec'),_module.__dict__)\n"
+        f"handler=getattr(sys.modules['clouddev.{entry[0]}'],{entry[1]!r})\n")
+
+
+def lambda_fn(name, code, role_name, env, timeout=30, concurrency=None):
+    props = {"FunctionName": sub("clouddev2-${InstallationId}-" + name), "Runtime": "python3.12",
+             "Handler": "index.handler", "Code": {"ZipFile": code}, "Role": get(role_name, "Arn"),
+             "Timeout": timeout, "MemorySize": 256, "Environment": {"Variables": env}}
+    if concurrency is not None: props["ReservedConcurrentExecutions"] = concurrency
+    return resource("AWS::Lambda::Function", props)
+
+
+def template():
+    r = {}
+    parameters = {
+        "InstallationId": {"Type": "String", "AllowedPattern": "[a-z0-9]{8,16}", "Description": "Unique 8–16 lowercase letters/digits; never reuse V1."},
+        "AdminEmail": {"Type": "String", "AllowedPattern": "[^\\s@]+@[^\\s@]+\\.[^\\s@]+", "Description": "Cognito invitation and cost alerts"},
+        "ReleaseModulus":{"Type":"String","Default":"","AllowedPattern":"([0-9a-f]{768,1024})?","Description":"Optional trusted publisher RSA modulus in lowercase hex; blank disables controller release imports."},
+        "AllowErgo": {"Type": "String", "AllowedValues": ["true", "false"], "Default": "false",
+                     "Description": "Allow the exact global Ergo model profile; opt-in and billable."},
+        "Ami": {"Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
+                "Default": "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"},
+    }
+    tag = {"Key": "CloudDevServer2", "Value": ref("InstallationId")}
+    common_tags = [tag, {"Key": "Name", "Value": sub("clouddev2-${InstallationId}")}]
+    retain = {"DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain"}
+    r["State"] = resource("AWS::DynamoDB::Table", {
+        "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+        "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+        "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": True},
+        "SSESpecification": {"SSEEnabled": True}, "Tags": common_tags}, **retain)
+    r["Releases"] = resource("AWS::S3::Bucket", {"PublicAccessBlockConfiguration":{
+        "BlockPublicAcls":True,"BlockPublicPolicy":True,"IgnorePublicAcls":True,"RestrictPublicBuckets":True},
+        "BucketEncryption":{"ServerSideEncryptionConfiguration":[{"ServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]},
+        "VersioningConfiguration":{"Status":"Enabled"},"Tags":common_tags},**retain)
+    r["ReleasesPolicy"] = resource("AWS::S3::BucketPolicy", {"Bucket":ref("Releases"),"PolicyDocument":{"Version":"2012-10-17",
+        "Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":[get("Releases","Arn"),sub("${Releases.Arn}/*")],
+                      "Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}})
+    r["Vpc"] = resource("AWS::EC2::VPC", {"CidrBlock": "10.78.0.0/24", "EnableDnsSupport": True,
+        "EnableDnsHostnames": True, "Tags": common_tags})
+    r["Subnet"] = resource("AWS::EC2::Subnet", {"VpcId": ref("Vpc"), "CidrBlock": "10.78.0.0/26",
+        "AvailabilityZone": {"Fn::Select": [0, {"Fn::GetAZs": ""}]}, "MapPublicIpOnLaunch": True, "Tags": common_tags})
+    r["Gateway"] = resource("AWS::EC2::InternetGateway", {"Tags": common_tags})
+    r["GatewayAttachment"] = resource("AWS::EC2::VPCGatewayAttachment", {"VpcId": ref("Vpc"), "InternetGatewayId": ref("Gateway")})
+    r["RouteTable"] = resource("AWS::EC2::RouteTable", {"VpcId": ref("Vpc"), "Tags": common_tags})
+    r["DefaultRoute"] = resource("AWS::EC2::Route", {"RouteTableId": ref("RouteTable"), "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": ref("Gateway")}, DependsOn="GatewayAttachment")
+    r["SubnetRoute"] = resource("AWS::EC2::SubnetRouteTableAssociation", {"RouteTableId": ref("RouteTable"), "SubnetId": ref("Subnet")})
+    r["SecurityGroup"] = resource("AWS::EC2::SecurityGroup", {"GroupDescription": "CloudDevServer2 outbound only",
+        "VpcId": ref("Vpc"), "SecurityGroupEgress": [{"IpProtocol": "-1", "CidrIp": "0.0.0.0/0"}], "Tags": common_tags})
+    r["WorkspaceDisk"] = resource("AWS::EC2::Volume", {"AvailabilityZone": get("Subnet", "AvailabilityZone"), "Size": 40,
+        "VolumeType": "gp3", "Encrypted": True, "Tags": common_tags}, **retain)
+    # Infra and controller survive deleting a workspace instance. Keep role separation.
+    ergo_profile = sub("arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.amazon.ergo-1.0")
+    source_model = sub("arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/amazon.ergo-1.0")
+    global_model = sub("arn:${AWS::Partition}:bedrock:::foundation-model/amazon.ergo-1.0")
+    invoke = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    ergo_statements = [
+        policy(invoke, ergo_profile, {"StringEquals": {"aws:RequestedRegion": ref("AWS::Region")}}),
+        policy(invoke, source_model, {"StringEquals": {"aws:RequestedRegion": ref("AWS::Region"), "bedrock:InferenceProfileArn": ergo_profile}}),
+        policy(invoke, global_model, {"StringEquals": {"aws:RequestedRegion": "unspecified", "bedrock:InferenceProfileArn": ergo_profile}}),
+        policy("bedrock:CallWithBearerToken", "*", {"StringEquals": {"bedrock:bearerTokenType": "SHORT_TERM"}}),
+        {"Effect": "Deny", "Action": "bedrock-mantle:*", "Resource": "*"}]
+    pair_parameter = arn("ssm","parameter/clouddev2/${InstallationId}/pair/*")
+    pair_access = policy(["ssm:GetParameter","ssm:DeleteParameter"], pair_parameter)
+    r["InstanceRole"] = role("ec2.amazonaws.com", iff("ErgoAllowed", ergo_statements+[pair_access],
+        [{"Effect": "Deny", "Action": ["bedrock:*", "bedrock-mantle:*"], "Resource": "*"},pair_access]),
+        [sub("arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore")])
+    r["InstanceProfile"] = resource("AWS::IAM::InstanceProfile", {"Roles": [ref("InstanceRole")]})
+    # API and auth are independent of the development host.
+    r["HttpApi"] = resource("AWS::ApiGatewayV2::Api", {"Name": sub("clouddev2-${InstallationId}"), "ProtocolType": "HTTP"})
+    origin = sub("https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}")
+    callback = sub("https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/")
+    recovery_callback = sub("https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/recovery")
+    domain = sub("clouddev2-${AWS::AccountId}-${InstallationId}")
+    auth_origin = sub("https://clouddev2-${AWS::AccountId}-${InstallationId}.auth.${AWS::Region}.amazoncognito.com")
+    r["Pool"] = resource("AWS::Cognito::UserPool", {
+        "UserPoolName": sub("clouddev2-${InstallationId}"), "UsernameAttributes": ["email"], "AutoVerifiedAttributes": ["email"],
+        "AdminCreateUserConfig": {"AllowAdminCreateUserOnly": True},
+        "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"],
+        "Policies": {"PasswordPolicy": {"MinimumLength": 12, "RequireLowercase": True, "RequireUppercase": True,
+            "RequireNumbers": True, "RequireSymbols": True, "TemporaryPasswordValidityDays": 7}},
+        "AccountRecoverySetting": {"RecoveryMechanisms": [{"Name": "verified_email", "Priority": 1}]}}, **retain)
+    r["PoolDomain"] = resource("AWS::Cognito::UserPoolDomain", {"Domain": domain, "UserPoolId": ref("Pool")})
+    r["Client"] = resource("AWS::Cognito::UserPoolClient", {"UserPoolId": ref("Pool"), "GenerateSecret": False,
+        "AllowedOAuthFlowsUserPoolClient": True, "AllowedOAuthFlows": ["code"], "AllowedOAuthScopes": ["openid"],
+        "CallbackURLs": [callback,recovery_callback], "LogoutURLs": [callback,recovery_callback], "SupportedIdentityProviders": ["COGNITO"],
+        "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"],"PreventUserExistenceErrors": "ENABLED", "EnableTokenRevocation": True, "AccessTokenValidity": 30,
+        "IdTokenValidity": 30, "TokenValidityUnits": {"AccessToken": "minutes", "IdToken": "minutes", "RefreshToken": "days"},
+        "RefreshTokenValidity": 1})
+    r["AdminGroup"] = resource("AWS::Cognito::UserPoolGroup", {"GroupName": "administrators", "UserPoolId": ref("Pool")})
+    r["AdminUser"] = resource("AWS::Cognito::UserPoolUser", {"UserPoolId": ref("Pool"), "Username": ref("AdminEmail"),
+        "DesiredDeliveryMediums": ["EMAIL"], "UserAttributes": [{"Name": "email", "Value": ref("AdminEmail")},
+            {"Name": "email_verified", "Value": "true"}]}, **retain)
+    r["AdminMembership"] = resource("AWS::Cognito::UserPoolUserToGroupAttachment", {
+        "UserPoolId": ref("Pool"), "GroupName": ref("AdminGroup"), "Username": ref("AdminUser")})
+    r["Authorizer"] = resource("AWS::ApiGatewayV2::Authorizer", {"ApiId": ref("HttpApi"), "Name": "CognitoAccess",
+        "AuthorizerType": "JWT", "IdentitySource": ["$request.header.Authorization"],
+        "JwtConfiguration": {"Audience": [ref("Client")], "Issuer": sub("https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}")}})
+    for name, amount, filter_service in (("Total", "25", None), ("Ergo", "8", "Amazon Bedrock")):
+        budget = {"BudgetName": sub("clouddev2-${InstallationId}-" + name.lower()), "BudgetType": "COST",
+                  "TimeUnit": "MONTHLY", "BudgetLimit": {"Amount": amount, "Unit": "USD"}}
+        if filter_service: budget["CostFilters"] = {"Service": [filter_service]}
+        r[name+"Budget"] = resource("AWS::Budgets::Budget", {"Budget": budget, "NotificationsWithSubscribers": [
+            {"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN",
+                "Threshold": percent, "ThresholdType": "PERCENTAGE"},
+             "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("AdminEmail")}]} for percent in (80, 100)]})
+    r["HealthDocument"] = resource("AWS::SSM::Document", {"DocumentType": "Command", "DocumentFormat": "JSON",
+        "Content": {"schemaVersion": "2.2", "description": "Read fixed bootstrap health flag",
+            "mainSteps": [{"action": "aws:runShellScript", "name": "health", "inputs": {"runCommand": [
+                "if test -f /var/lib/dev-platform-failed; then echo failed; elif test -f /var/lib/dev-platform-ready; then echo ready; else echo initializing; fi"]}}]}})
+    pair_source = base64.b64encode((ROOT/"cloud-init"/"pair.py").read_bytes()).decode()
+    r["PairDocument"] = resource("AWS::SSM::Document", {"DocumentType":"Command","DocumentFormat":"JSON",
+        "Content":{"schemaVersion":"2.2","description":"Enroll only this workspace in Tailscale",
+            "parameters":{"JobId":{"type":"String","allowedPattern":"[a-zA-Z0-9-]{16,64}","interpolationType":"ENV_VAR"}},
+            "mainSteps":[{"action":"aws:runShellScript","name":"pair","inputs":{"timeoutSeconds":"300","runCommand":[
+                sub("set -eu; umask 077; test -n \"$SSM_JobId\"; printf %s '"+pair_source+"' | base64 -d > /run/clouddev2-pair.py; "
+                    "trap 'rm -f /run/clouddev2-pair.py' EXIT; python3 -I /run/clouddev2-pair.py '${InstallationId}' \"$SSM_JobId\" '${AWS::Region}'") ]}}]}})
+    # Worker can operate only on tagged V2 objects in this region and fixed VPC/profile/AMI.
+    region = {"StringEquals": {"aws:RequestedRegion": ref("AWS::Region")}}
+    owned = {"StringEquals": {"ec2:ResourceTag/CloudDevServer2": ref("InstallationId"), "aws:RequestedRegion": ref("AWS::Region")}}
+    requested = {"StringEquals": {"aws:RequestTag/CloudDevServer2": ref("InstallationId"), "aws:RequestedRegion": ref("AWS::Region")}}
+    logs = lambda name: policy(["logs:CreateLogStream", "logs:PutLogEvents"],
+        sub("arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/clouddev2-${InstallationId}-" + name + ":*"))
+    ddb = policy(["dynamodb:GetItem", "dynamodb:PutItem"], get("State", "Arn"),
+        {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [ref("InstallationId")]}})
+    r["ApiRole"] = role("lambda.amazonaws.com", [logs("api"), ddb, policy(["ssm:PutParameter","ssm:DeleteParameter"], pair_parameter),
+        policy("s3:PutObject",sub("${Releases.Arn}/releases/*")),
+        policy("cloudwatch:GetMetricData","*",region),
+        policy("budgets:ViewBudget",[sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
+    r["StaticRole"] = role("lambda.amazonaws.com", [logs("static"),
+        policy("s3:GetObject",[sub("${Releases.Arn}/current.json"),sub("${Releases.Arn}/releases/*")])])
+    env = {"INSTALLATION": ref("InstallationId"), "TABLE": ref("State"), "VOLUME": ref("WorkspaceDisk"),
+           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":ref("ReleaseModulus")}
+    worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
+                  "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowErgo"),
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "ACCOUNT": ref("AWS::AccountId")}
+    r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"), ddb,
+        policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
+        policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
+        policy("ec2:RunInstances", [sub("arn:${AWS::Partition}:ec2:${AWS::Region}::image/${Ami}"),
+            arn("ec2", "subnet/${Subnet}"), arn("ec2", "security-group/${SecurityGroup}")], region),
+        policy("ec2:RunInstances", [arn("ec2", x+"/*") for x in ("instance","volume","network-interface")], requested),
+        policy("ec2:CreateTags", [arn("ec2",x+"/*") for x in ("instance","volume","network-interface","snapshot")],
+            {"StringEquals": {"ec2:CreateAction": ["RunInstances","CreateSnapshot","CreateVolume"], "aws:RequestTag/CloudDevServer2": ref("InstallationId")}}),
+        policy(["ec2:StartInstances","ec2:StopInstances","ec2:ModifyInstanceAttribute","ec2:TerminateInstances"], arn("ec2","instance/*"), owned),
+        policy(["ec2:AttachVolume","ec2:DetachVolume"], [arn("ec2","instance/*"),arn("ec2","volume/*")], owned),
+        policy("ec2:ModifyVolume", arn("ec2","volume/*"), owned),
+        policy("ec2:CreateSnapshot", arn("ec2","volume/*"), owned),
+        policy("ec2:CreateVolume", arn("ec2","volume/*"), requested),
+        policy("ec2:CreateVolume", arn("ec2","snapshot/*"), owned),
+        policy("ec2:CreateSnapshot", arn("ec2","snapshot/*"), requested),
+        policy("iam:PassRole", get("InstanceRole", "Arn"), {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}),
+        policy("ssm:DescribeInstanceInformation", "*", region),
+        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}")]),
+        policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
+        policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",pair_parameter),
+        policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
+    for name in ("api", "runner", "static"):
+        r[name.title()+"Logs"] = resource("AWS::Logs::LogGroup", {
+            "LogGroupName": sub("/aws/lambda/clouddev2-${InstallationId}-"+name), "RetentionInDays": 14})
+    assets = {}
+    for file, mime in (("index.html","text/html; charset=utf-8"),("app.js","text/javascript; charset=utf-8"),
+                      ("style.css","text/css; charset=utf-8"),("manifest.webmanifest","application/manifest+json"),
+                      ("sw.js","text/javascript; charset=utf-8")):
+        assets["/" if file=="index.html" else "/"+file] = [mime, (ROOT/"controller"/file).read_text()]
+    bootstrap = {dest:(ROOT/"cloud-init"/src).read_text() for dest,src in (
+        ("dev-bootstrap","bootstrap.sh"),("dev-runtime.py","runtime_guard.py"),("dev-ergo-token.py","ergo_token.py"))}
+    r["ApiFunction"] = lambda_fn("api", bundle(["config","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
+        "ApiRole", {**env, "CLIENT_ID": ref("Client")})
+    r["RunnerFunction"] = lambda_fn("runner", bundle(["config","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
+        {"BOOTSTRAP_FILES": bootstrap}), "RunnerRole", worker_env, timeout=55, concurrency=1)
+    r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets}),
+        "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":ref("ReleaseModulus")})
+    for name in ("Api", "Runner", "Static"):
+        r[name+"Function"]["DependsOn"] = name+"Logs"
+    for name in ("Api","Static"):
+        r[name+"Integration"] = resource("AWS::ApiGatewayV2::Integration", {"ApiId":ref("HttpApi"),
+            "IntegrationType":"AWS_PROXY","IntegrationUri": get(name+"Function","Arn"),"PayloadFormatVersion":"2.0"})
+        r[name+"Invoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction",
+            "FunctionName":ref(name+"Function"),"Principal":"apigateway.amazonaws.com",
+            "SourceArn":sub("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/"+("*/api/*" if name=="Api" else "GET/*"))})
+    for idx,path in enumerate(sorted(assets.keys() | {"/config.json","/recovery","/recovery/app.js","/recovery/style.css","/recovery/manifest.webmanifest"})):
+        r["StaticRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
+            "RouteKey":"GET "+path,"Target":sub("integrations/${StaticIntegration}")})
+    for idx,(method,path) in enumerate((("GET","status"),("GET","usage"),("POST","jobs"),("POST","approve"),("POST","cancel"),("POST","pair"),("POST","release"))):
+        r["ApiRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
+            "RouteKey":method+" /api/"+path,"Target":sub("integrations/${ApiIntegration}"),
+            "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})
+    r["Stage"] = resource("AWS::ApiGatewayV2::Stage", {"ApiId":ref("HttpApi"),"StageName":"$default","AutoDeploy":True,
+        "DefaultRouteSettings":{"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10}})
+    r["Tick"] = resource("AWS::Events::Rule", {"ScheduleExpression":"rate(1 minute)","State":"ENABLED",
+        "Targets":[{"Id":"Runner","Arn":get("RunnerFunction","Arn"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
+    r["TickInvoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction","FunctionName":ref("RunnerFunction"),
+        "Principal":"events.amazonaws.com","SourceArn":get("Tick","Arn")})
+    return {"AWSTemplateFormatVersion":"2010-09-09","Description":"CloudDevServer2 isolated mobile management plane (preview)",
+            "Parameters":parameters,"Conditions":{"ErgoAllowed":{"Fn::Equals":[ref("AllowErgo"),"true"]}},
+            "Resources":r,"Outputs":{"ControllerURL":{"Value":callback},"InstallationId":{"Value":ref("InstallationId")}}}
+
+
+def main():
+    DIST.mkdir(exist_ok=True)
+    data=json.dumps(template(),sort_keys=True,separators=(",",":")).encode()
+    path=DIST/"clouddev2-bootstrap.json";path.write_bytes(data)
+    print(f"{path}: {len(data):,} bytes")
+    if len(data)>51200:
+        print("Use CloudFormation console Upload a template file (it uploads to private S3), not the inline TemplateBody API.")
+
+
+if __name__=="__main__":main()

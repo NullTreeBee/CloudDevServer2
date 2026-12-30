@@ -1,0 +1,163 @@
+"""Portable state model with optimistic revisions and replay-safe requests.
+
+The AWS adapter persists one document per installation with conditional writes.
+The controller never stores secrets or arbitrary executable input in this state.
+"""
+import copy
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+
+# Actions available in the first independently deployable management plane.
+ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller"})
+MUTATIONS = frozenset(ACTIONS)
+TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
+APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller"})
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def iso(now):
+    return now.astimezone(timezone.utc).isoformat()
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def checksum(value):
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def initial_state(config):
+    return {"revision": 0, "config_revision": 0, "config": config, "instance_id": None,
+            "jobs": [], "runtime_start": None, "runtime_month": "",
+            "runtime_seconds": 0, "snapshots": []}
+
+
+def active(state):
+    return next((j for j in state["jobs"] if j["status"] not in TERMINAL), None)
+
+
+def find_job(state, job_id):
+    return next((j for j in state["jobs"] if j["id"] == job_id), None)
+
+
+def valid_job_id(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-zA-Z0-9-]{16,64}", value))
+
+
+def new_request(state, action, job_id, actor, proposed, now):
+    if action not in ACTIONS or not valid_job_id(job_id):
+        raise ValueError("Unsupported action or request ID")
+    prior = find_job(state, job_id)
+    if prior:
+        if prior["action"] == action and prior["actor"] == actor and prior["proposed"] == proposed:
+            return state, prior
+        raise ValueError("Request ID already used")
+    if active(state):
+        raise ValueError("Another operation is active")
+    if action == "install" and state["instance_id"]:
+        raise ValueError("A workspace already exists")
+    if action in {"start", "stop", "destroy-workspace", "backup", "pair-tailscale"} and not state["instance_id"]:
+        raise ValueError("No workspace installed")
+    if action == "configure":
+        if proposed is None:
+            raise ValueError("Configuration required")
+        # Bootstrap-time options cannot silently mutate existing services.
+        if state["instance_id"]:
+            immutable = ("region", "bedrock_region", "enable_ergo", "root_gb",
+                         "monthly_runtime_hours", "max_session_hours", "agent_concurrency")
+            for key in immutable:
+                if proposed[key] != state["config"][key]:
+                    raise ValueError("Changing this setting requires a fresh workspace")
+            if proposed["workspace_gb"] < state["config"]["workspace_gb"]:
+                raise ValueError("Cannot shrink workspace storage")
+    elif action == "restore":
+        if state["instance_id"]:
+            raise ValueError("Destroy compute before restoring a snapshot")
+        if not isinstance(proposed, dict) or set(proposed) != {"snapshot_id"} or proposed["snapshot_id"] not in state["snapshots"]:
+            raise ValueError("Select an existing workspace backup")
+    elif action == "update-controller":
+        if not isinstance(proposed, dict) or set(proposed)!={"digest","version"} or not re.fullmatch(r"[0-9a-f]{64}",str(proposed["digest"])):
+            raise ValueError("Invalid verified release")
+    elif action == "rollback-controller":
+        if not isinstance(proposed,dict) or set(proposed)!={"digest"} or proposed["digest"] not in state.get("controller_history",[]):
+            raise ValueError("No previous controller release")
+    elif proposed is not None:
+        raise ValueError("Unexpected operation parameters")
+    job = {
+        "id": job_id, "action": action, "actor": actor,
+        "config_revision": state["config_revision"], "proposed": proposed,
+        "instance_id": state["instance_id"], "created": iso(now),
+        "status": "queued", "step": "accepted", "error": None,
+    }
+    if action in APPROVAL_REQUIRED:
+        job["status"] = "awaiting-approval"
+        job["plan"] = {
+            "id": job_id, "action": action, "instance_id": state["instance_id"],
+            "config_revision": state["config_revision"],
+            "current": state["config"], "proposed": proposed,
+            "data_loss": action == "destroy-workspace", "disruption": action in {"configure", "destroy-workspace"},
+            "retains_workspace_volume": True,
+        }
+        job["plan_digest"] = checksum(job["plan"])
+    out = copy.deepcopy(state)
+    out["jobs"] = [job] + out["jobs"][:49]
+    return out, job
+
+
+def approve(state, job_id, digest, actor, confirm, now):
+    job = active(state)
+    if not job or job["id"] != job_id or job["status"] != "awaiting-approval":
+        raise ValueError("No pending plan")
+    if (job["plan_digest"] != digest or checksum(job["plan"]) != digest
+            or state["config_revision"] != job["config_revision"]
+            or state["instance_id"] != job["instance_id"]):
+        raise ValueError("Plan no longer matches")
+    age = (now - datetime.fromisoformat(job["created"])).total_seconds()
+    if not 0 <= age <= 1800:
+        raise ValueError("Plan expired")
+    if job["action"] in {"destroy-workspace", "restore"} and confirm is not True:
+        raise ValueError("Explicit confirmation required")
+    out = copy.deepcopy(state)
+    target = active(out)
+    target.update(status="queued", step="approved", approved_by=actor, approved_at=iso(now))
+    return out
+
+
+def cancel(state, job_id):
+    job = active(state)
+    if not job or job["id"] != job_id or job["status"] not in {"queued", "awaiting-approval"}:
+        raise ValueError("Job cannot be cancelled")
+    out = copy.deepcopy(state)
+    active(out).update(status="cancelled", step="cancelled")
+    return out
+
+
+def meter(state, now, running):
+    """Conservative cumulative runtime, including a final interval on stop.
+
+    Only the scheduled runner touches the clock. Root disk replacement can't
+    clear the ledger. The meter is approximate, not an AWS billing limit.
+    """
+    out = copy.deepcopy(state)
+    month = now.strftime("%Y-%m")
+    old = out.get("runtime_start")
+    if old:
+        previous = datetime.fromisoformat(old)
+        if previous > now:
+            raise ValueError("Clock went backwards")
+        if month != out["runtime_month"]:
+            first = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            previous = max(previous, first)
+            out["runtime_seconds"] = 0
+        out["runtime_seconds"] += max(0, int((now - previous).total_seconds()))
+    elif out["runtime_month"] != month:
+        out["runtime_seconds"] = 0
+    out["runtime_month"] = month
+    out["runtime_start"] = iso(now) if running else None
+    return out

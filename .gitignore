@@ -10,3 +10,6 @@ dist/
 !*.tfvars.example
 .env
 .env.*
+
+*.pem
+*.key
