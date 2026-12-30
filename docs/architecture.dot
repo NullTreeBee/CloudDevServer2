@@ -1,0 +1,33 @@
+digraph CloudDevServer {
+  graph [bgcolor="#f8fafc", pad="0.3", rankdir=TB, nodesep="0.35", ranksep="0.50", fontname="DejaVu Sans", labelloc=t, label="CloudDevServer 2.0 · Target architecture", fontsize=20];
+  node [shape=box, style="rounded,filled", color="#cbd5e1", fillcolor="#ffffff", fontcolor="#0f172a", fontname="DejaVu Sans", fontsize=13, margin="0.2,0.12"];
+  edge [color="#64748b", fontcolor="#475569", fontname="DejaVu Sans", fontsize=10, arrowsize=0.7];
+  mobile [label="Phone / optional CLI", fillcolor="#0f172a", fontcolor="#ffffff", color="#0f172a"];
+  subgraph cluster_management {
+     labelloc=b; label="Permanent management plane · available while EC2 is off"; color="#94a3b8"; style="rounded"; bgcolor="#eef2ff"; fontname="DejaVu Sans"; fontcolor="#334155"; fontsize=13; margin=20;
+    controller [label="CloudFront + private S3\nController"];
+    auth [label="Cognito\nMFA"];
+    api [label="API Gateway + Lambda\nAuthorized operations"];
+    jobs [label="DynamoDB\nConfiguration + job state"];
+    engine [label="Step Functions + CodeBuild\nDeployment runner"];
+    private [label="Private storage\nTerraform state · releases · backups"];
+    {rank=same; controller; auth;}
+    controller -> api [label="API requests"];
+    auth -> api [label="Authentication"];
+    api -> jobs;
+    jobs -> engine;
+    engine -> private [label="Plan / artifacts"];
+  }
+  subgraph cluster_workspace {
+    labelloc=b; label="Disposable development workspace"; color="#94a3b8"; style="rounded"; bgcolor="#ecfdf5"; fontname="DejaVu Sans"; fontcolor="#334155"; fontsize=13; margin=20;
+    ec2 [label="On-demand EC2\nEncrypted persistent workspace"];
+    tools [label="OpenCode · VS Code · SSH\nFiles · previews"];
+    ec2 -> tools;
+  }
+  tailnet [label="Tailscale\nPrivate access", fillcolor="#e2e8f0"];
+  mobile -> controller [label="HTTPS"];
+  mobile -> auth;
+  mobile -> tailnet [label="Private connection"];
+  tailnet -> tools;
+  engine -> ec2 [label="Install / configure / update"];
+}

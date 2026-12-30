@@ -1,0 +1,62 @@
+"""Non-secret, portable workspace configuration; no AWS calls."""
+from dataclasses import asdict, dataclass, fields
+import re
+
+INSTANCE_TYPES = frozenset({
+    "m7i-flex.large", "t3a.medium", "t3a.large", "t3a.xlarge", "t3a.2xlarge",
+    "t3.medium", "t3.large", "t3.xlarge", "t3.2xlarge",
+})
+
+
+def whole(name, value, lower, upper):
+    if type(value) is not int or not lower <= value <= upper:
+        raise ValueError(f"{name} must be a whole number from {lower} to {upper}")
+
+
+@dataclass(frozen=True)
+class WorkspaceConfig:
+    region: str = "eu-west-2"
+    instance_type: str = "m7i-flex.large"
+    root_gb: int = 24
+    workspace_gb: int = 40
+    max_session_hours: int = 2
+    monthly_runtime_hours: int = 60
+    monthly_budget_usd: int = 25
+    enable_ergo: bool = False
+    bedrock_region: str = "eu-west-2"
+    ergo_monthly_budget_usd: int = 8
+    agent_concurrency: int = 1
+
+    def __post_init__(self):
+        for name in ("region", "bedrock_region"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", value):
+                raise ValueError(f"{name} must be an AWS region identifier")
+        if not isinstance(self.instance_type, str) or self.instance_type not in INSTANCE_TYPES:
+            raise ValueError("Unsupported instance type")
+        whole("root_gb", self.root_gb, 20, 16384)
+        whole("workspace_gb", self.workspace_gb, 20, 16384)
+        whole("max_session_hours", self.max_session_hours, 1, 24)
+        whole("monthly_runtime_hours", self.monthly_runtime_hours, 1, 60)
+        if self.max_session_hours > self.monthly_runtime_hours:
+            raise ValueError("Session limit must not exceed monthly runtime allowance")
+        whole("monthly_budget_usd", self.monthly_budget_usd, 1, 100000)
+        whole("ergo_monthly_budget_usd", self.ergo_monthly_budget_usd, 1, 100000)
+        if self.ergo_monthly_budget_usd > self.monthly_budget_usd:
+            raise ValueError("Ergo alert budget must fit inside the total alert budget")
+        if type(self.enable_ergo) is not bool:
+            raise ValueError("enable_ergo must be a boolean")
+        whole("agent_concurrency", self.agent_concurrency, 1, 8)
+
+    @classmethod
+    def from_dict(cls, value):
+        if not isinstance(value, dict):
+            raise ValueError("Configuration must be an object")
+        unknown = set(value) - {f.name for f in fields(cls)}
+        if unknown:
+            # Don't log unknown inputs: a client could accidentally submit credentials.
+            raise ValueError("Unknown configuration fields")
+        return cls(**value)
+
+    def to_dict(self):
+        return asdict(self)
