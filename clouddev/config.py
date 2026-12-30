@@ -28,6 +28,9 @@ class WorkspaceConfig:
     agent_concurrency: int = 1
     backup_interval_hours: int = 0
     backup_limit: int = 7
+    idle_minutes: int = 0
+    hourly_compute_cents: int = 0
+    notify_agent_completion: bool = False
 
     def __post_init__(self):
         for name in ("region", "bedrock_region"):
@@ -53,6 +56,10 @@ class WorkspaceConfig:
         if 0 < self.backup_interval_hours < 24:
             raise ValueError("Scheduled backups must be at least 24 hours apart")
         whole("backup_limit", self.backup_limit, 1, 30)
+        whole("idle_minutes", self.idle_minutes, 0, 240)
+        if 0 < self.idle_minutes < 15: raise ValueError("Idle stop must be at least 15 minutes")
+        whole("hourly_compute_cents", self.hourly_compute_cents, 0, 100000)
+        if type(self.notify_agent_completion) is not bool: raise ValueError("Invalid notification setting")
 
     @classmethod
     def from_dict(cls, value):

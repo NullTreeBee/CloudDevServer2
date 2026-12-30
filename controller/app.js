@@ -53,7 +53,7 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","rollback-infrastructure":"Infrastructure rollback"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
   const box=element("div","","job");box.append(element("h3",actions[job.action]||job.action),element("p",job.status+" · "+job.step));
@@ -66,6 +66,7 @@ function renderJob(job,controls){
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
     }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
+    if(job.action==="install-hub")box.append(element("p","Installs the bundled, private workspace hub. Stop active agents and previews first. Files remains available if setup fails."));
     if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
@@ -82,7 +83,8 @@ const fields=[
  ["root_gb","Root disk (GiB)","number",20,16384],["workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
  ["max_session_hours","Session limit (hours)","number",1,24],["monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
  ["monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["ergo_monthly_budget_usd","Bedrock alert (USD)","number",1,100000],
- ["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30]
+ ["backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30],
+ ["idle_minutes","Idle stop (minutes; 0 disables, minimum 15)","number",0,240],["hourly_compute_cents","EC2 hourly price override in US cents (0 = AWS list price)","number",0,100000],["notify_agent_completion","Email for Codex turn completion","checkbox"]
 ];
 let renderedConfigRevision=null;
 function renderConfig(){
@@ -92,7 +94,7 @@ function renderConfig(){
     const wrapper=element("label",label);let input;
     if(type==="select"){input=document.createElement("select");for(const value of min){const op=element("option",value);op.value=value;input.append(op);}}
     else{input=document.createElement("input");input.type=type;if(type==="number"){input.min=min;input.max=max;input.required=true;input.step=1;}}
-    input.name=name;if(type==="checkbox")input.checked=state.config[name];else input.value=state.config[name];
+    input.name=name;if(type==="checkbox")input.checked=state.config[name];else input.value=state.config[name]??(type==="number"?0:"");
     wrapper.append(input);form.append(wrapper);
   }
   const save=element("button","Review changes","primary");save.type="submit";form.append(save);
@@ -125,8 +127,8 @@ function render(){
   }));
   const links=$("links");links.replaceChildren();
   if(state.tailnet_dns&&/^[a-z0-9.-]+\.ts\.net$/.test(state.tailnet_dns)){
-    for(const [name,port] of [["OpenCode",8446],["VS Code",8445],["Files",8447]]){
-      const a=element("a",name);a.href="https://"+state.tailnet_dns+":"+port;a.target="_blank";a.rel="noreferrer";links.append(a);
+    for(const [name,port] of [["OpenCode",8446],["VS Code",8445],["Files",8447],...(state.hub_version?[["Development Hub",8447]]:[])]){
+      const a=element("a",name);a.href="https://"+state.tailnet_dns+":"+port+(name==="Development Hub"?"/hub":"");a.target="_blank";a.rel="noreferrer";links.append(a);
     }
     links.append(element("p","SSH: dev@"+state.tailnet_dns+" · port 22"));
   }
@@ -150,6 +152,20 @@ function render(){
   }
   if(typeof d.load_1m==="number")metrics.append(element("p","1-minute load: "+d.load_1m+" · "+d.cpu_count+" CPUs · "+Math.round((d.memory_total_mib||0)/1024*10)/10+" GiB RAM"));
   $("codex-state").textContent=state.codex_setup_error||((d.codex_version||state.tool_versions?.codex)?"Installed · "+(d.codex_version||state.tool_versions.codex):"Codex setup has not been verified yet.");
+  $("hub-state").textContent=state.hub_setup_error||(state.hub_version?"Installed · "+state.hub_version:"Install the Development Hub on your running workspace.");
+  const act=d.hub_activity;
+  $("idle-status").textContent=state.config.idle_minutes?(!act?.known?"Idle stop enabled; waiting for reliable activity data":act.idle?"Idle checks clear · waiting for configured interval":"Idle stop blocked by activity or unknown external sessions"):"Idle stop disabled";
+  $("agent-activity").textContent=act?.known?act.agents+" active agents · "+act.previews+" assigned previews":"Hub activity not reported";
+  const hourly=state.config.hourly_compute_cents||((state.compute_price_usd||0)*100);
+  $("compute-estimate").textContent=hourly?"Estimated month-to-date EC2 compute: $"+((state.runtime_seconds||0)/3600*hourly/100).toFixed(2)+" · excludes storage, network, AI and taxes":"AWS list price unavailable. Set an hourly price override in Settings.";
+  const samples=state.sizing_samples||[],memory={ "t3a.medium":4096,"t3.medium":4096,"t3a.large":8192,"t3.large":8192 };
+  let advice="Collecting load and RAM samples for sizing advice.";
+  if(samples.length>=3){
+    const peak=Math.max(...samples.map(x=>x.memory_mib)),load=Math.max(...samples.map(x=>x.load));
+    const choices=Object.entries(state.compute_alternatives||{}).filter(([k,v])=>memory[k]&&peak<memory[k]*0.65&&hourly>0&&v<hourly/100&&load<0.5).sort((a,b)=>a[1]-b[1]);
+    advice=choices.length?"Compare "+choices[0][0]+" ($"+choices[0][1].toFixed(4)+"/h), based on recent low load and memory use. Check burst CPU credits and peak workloads before switching.":peak>(d.memory_total_mib||Infinity)*0.8?"High recent memory usage; consider more RAM if sustained.":"No clear lower-cost instance recommendation from recent measurements.";
+  }
+  $("sizing-advice").textContent=advice;
   renderSession();
 
   $("rollback-infra").disabled=!!live||!state.infra_history?.length;
@@ -160,7 +176,7 @@ function render(){
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
 
   document.querySelectorAll("[data-action]").forEach(b=>{
-    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex"].includes(a)&&power!=="running");
+    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
   });
   renderConfig();
 }
@@ -176,6 +192,7 @@ function renderSession(){
   $("cancel-schedule").hidden=!Number.isFinite(stopAt);
   $("cancel-schedule").disabled=$("schedule-stop").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
   const minutes=Math.floor(remaining/60);
+  $("session-cost").textContent=(state.config.hourly_compute_cents||state.compute_price_usd)?"Estimated session compute: $"+(elapsed/3600*(state.config.hourly_compute_cents/100||state.compute_price_usd)).toFixed(2):"";
   $("session-remaining").textContent=remaining<60?"Less than a minute":Math.floor(minutes/60)+"h "+minutes%60+"m";
 }
 setInterval(renderSession,15000);

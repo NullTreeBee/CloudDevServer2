@@ -46,7 +46,8 @@ def runner_handler(event, context):
     env = os.environ
     store = DynamoStore(boto3.client("dynamodb"), env["TABLE"], env["INSTALLATION"])
     state = store.read(default_state(env))
-    workspace = Workspace(boto3.client("ec2"), boto3.client("ssm"), env, BOOTSTRAP_FILES, boto3.client("budgets"))
+    workspace = Workspace(boto3.client("ec2"), boto3.client("ssm"), env, BOOTSTRAP_FILES, boto3.client("budgets"), boto3.client("sns") if env.get("AGENT_TOPIC") else None,
+        boto3.client("pricing",region_name="us-east-1",config=__import__("botocore.config",fromlist=["Config"]).Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1})) if env.get("PRICE_LOOKUP")=="true" else None)
     workspace.volume = state.get("volume_id") or env["VOLUME"]
     from clouddev.releases import from_env
     workspace.releases = from_env(boto3,env)

@@ -50,4 +50,5 @@ try:
     match=re.fullmatch(r"(?:codex-cli |codex )?([0-9]+\.[0-9]+\.[0-9]+)",output)
     if match:services["codex_version"]=match[1]
 except (OSError,subprocess.SubprocessError):pass
+services["hub_activity"]=activity()
 print(json.dumps(services))

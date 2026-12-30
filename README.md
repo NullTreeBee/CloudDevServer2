@@ -27,11 +27,19 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   and backups to manage storage costs.
 - Phone-first Codex setup and retry, private device-code login, persistent tmux
   command shortcuts, signed Codex updates and opt-in experimental upstream
-  remote-control pairing instructions. Native Linux-to-iPhone pairing has not
-  been established; terminal access is the supported project workflow.
+  remote-control pairing instructions. Native Linux-to-iPhone ChatGPT-app pairing has not
+  been established; the private browser Hub provides a separate Codex client.
 - Estimated session countdown, optional earlier scheduled shutdown with cancel,
   automatic memory/disk/load health reporting and private folder filtering,
   copy-path and open-in-VS-Code shortcuts.
+- **Private Development Hub**: repository discovery, clone, Git branches,
+  staging/commit/push, isolated worktrees, Git diff and native Codex review,
+  concurrent Codex conversations with device sign-in, live progress,
+  approvals, steering, interruption, saved history and completion alerts.
+  Four private HTTP/API/WebSocket preview slots; optional GitHub device login.
+- Cost-aware controls: AWS public compute-price lookup with override, per-session
+  estimates, recent resource-based sizing suggestions, model cost comparison,
+  conservative opt-in idle stop, keep-awake leases and optional email alerts.
 - Phone-based provider setup for Bedrock, Gemini, OpenAI, Anthropic, OpenRouter,
   Mistral and DeepSeek; model discovery, default model, protected credentials,
   configurable simultaneous requests, RPM and conservative TPM.
@@ -55,6 +63,8 @@ it in the AWS CloudFormation console and review the parameters and permissions.
 The installer does not require GitHub credentials or GitHub Actions. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
 and Tailscale policy approval are still required.
 
+See [Development Hub setup and workflows](docs/development-hub.md) for phone-first operation, existing V2 upgrades, preview restrictions and acceptance requirements.
+
 ## Architecture
 
 ![CloudDevServer 2.0 architecture](docs/architecture.png)
@@ -72,6 +82,7 @@ services remain private behind Tailscale.
 python3 -m unittest discover -s tests -v
 python3 tools/build.py
 node --check controller/app.js
+node --check hub/app.js
 bash -n cloud-init/bootstrap.sh
 ```
 
@@ -86,7 +97,7 @@ privileges, region, networking topology, the immutable updater/recovery plane
 and new resource types still require a separately authorized AWS stack update.
 Managed AI request concurrency is not OpenCode agent-task concurrency; direct
 provider logins bypass the gateway. A compatible model must be selected, and
-external provider billing is separate. The browser file manager covers common
+external provider billing is separate. The Hub is a separate private browser client, not native ChatGPT-app remote control. The browser file manager covers common
 workspace operations, not full SFTP feature parity. Codex sign-in/session files live on the encrypted workspace disk and may be included in its encrypted snapshots. A scheduled stop powers off running tasks; it cannot extend a hard runtime limit.
 Signed packages must come from a trusted publisher; the phone discovers and
 installs them, but upstream release creation/signing is not automatic.

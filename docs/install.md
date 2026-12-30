@@ -34,7 +34,7 @@ continues. Bootstrap normally takes several minutes. The instance is not
 accessible until private enrollment.
 
 In the Tailscale admin console create a separate `tag:clouddev2-server` and
-narrow grants allowing your account to reach TCP 22, 8445, 8446 and 8447 on that tag.
+narrow grants allowing your account to reach TCP 22 and 8445–8451 on that tag.
 Configure Tailscale SSH rules for the intended local user `dev`, not root or
 an unrestricted group. Enable MagicDNS and HTTPS certificates if required.
 Generate a short-lived, one-use, tagged auth key. Enter it directly in the
@@ -43,7 +43,7 @@ The key is sent over HTTPS to SSM SecureString, retrieved only by the host's
 fixed enrollment task and removed after use. Revoke unused keys if pairing
 fails. Do not enable Tailscale Funnel.
 
-After pairing, OpenCode, VS Code and Files private links appear. The host generates
+After pairing, Development Hub, OpenCode, VS Code and Files private links appear if installed. The host generates
 independent tool passwords; use Shellfish or another private SSH client
 (hostname shown in the controller, port 22, user dev), then read
 `~/.config/dev-platform/web.env` in the terminal. Do not share these values.
@@ -60,6 +60,10 @@ This build supports instance-type, budget and grow-only workspace sizing
 changes while stopped. Some bootstrap-time settings need compute teardown
 followed by a fresh install. The monthly runtime ledger survives compute
 destruction. Budgets and AWS telemetry may be delayed.
+
+## Mobile development
+
+See [Development Hub](development-hub.md) for Git, isolated worktrees, Codex browser sign-in and approvals, four private previews, idle/cost controls and optional SNS completion email. Existing V2 installations require the reviewed new template update once to introduce the new fixed SSM documents and permissions.
 
 ## Backups and recovery
 
@@ -223,6 +227,7 @@ prevents arbitrary account-wide changes by controller or coding agents.
 - Confirm budgets, Gemini and Bedrock model discovery, real streaming tool calls, credential isolation, rate limiting and UTC runtime/session stop.
 - Test snapshot, compute destroy, reinstall, restore, original-volume retention.
 - Test signed-release import for each component, rejection of tampered packages, candidate health and rollback from the recovery API; test actual upstream tool archives.
+- Test the private Hub, Codex sandbox and device login, GitHub device flow, parallel worktrees, review and approvals, HTTP/WebSocket previews, SNS and idle recheck.
 - Test private file operations, storage diagnostics and confirmed deletion of disposable retained resources.
 - Test restart during each operation, expired plan, duplicate requests and
   ambiguous AWS responses. Review cost, quotas and permissions before daily

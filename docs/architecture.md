@@ -41,10 +41,11 @@ An explicitly authorized publisher can publish signed packages; runtime roles on
 publisher code. New privileges, resource types, network/region changes and
 updater/recovery changes still need a separately authorized stack update.
 
-The file browser is a separate localhost service under dev, reached only via
+The development hub extends the separate localhost Files service under dev, reached only via
 Tailscale Serve over 8447 with its own authenticated session. File operations
 cannot follow symlinks, escape the workspace root or overwrite existing files.
 The controller has no access to workspace file contents or web-tool passwords.
+The Hub adds typed Git actions, worktrees, persistent private agent metadata and an official stdio Codex app-server client. It runs entirely on EC2; only bounded activity counters cross the SSM diagnostics boundary. Preview listeners bind to four separate loopback ports and Tailscale HTTPS origins. The runner can publish generic completion-count messages to its dedicated SNS topic, retrieve public EC2 list pricing and request a locally rechecked opt-in idle stop through fixed documents. The private preview proxy does not relay management credentials. See [Development Hub](development-hub.md).
 Diagnostics expose allowlisted service state, memory, load, disk percentages, Codex version and sanitized token counters. A bounded, cancellable earlier stop schedule persists in the state table and never overrides hard runtime limits.
 The AI gateway listens on localhost as a dedicated non-root user; root-owned
 provider settings and encrypted SSM SecureStrings hold secrets, not dev or
@@ -64,6 +65,7 @@ Lambda log retention and API default rate/burst with bounded rollback.
 - [x] Private Tailscale enrollment, V1 workspace bootstrap port, SSH instructions.
 - [x] Snapshot / scheduled backup / compute teardown / restore, signed UI updates and rollback,
   optional CLI, runtime and usage display.
+- [x] Development Hub: local Git and worktrees, browser Codex conversations and reviews, scoped previews, completion notices, pricing and idle controls.
 - [ ] Live isolated AWS deployment and IAM validation.
 - [ ] Real iPhone/browser and Tailscale end-to-end acceptance.
 - [x] Signed API/runner upgrades, version alias activation and prior-version rollback.

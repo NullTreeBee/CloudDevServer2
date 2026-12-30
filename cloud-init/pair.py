@@ -39,7 +39,7 @@ def pair(installation, job, region):
     if "tag:clouddev2-server" not in (enrolled.get("Self",{}).get("Tags") or []):
         raise ValueError("Use a dedicated V2 tagged node")
     # Serve only; never expose through Funnel. HTTPS must be enabled in the tailnet.
-    for port, target in ((8446,4096),(8445,8080),(8447,8090)):
+    for port, target in ((8446,4096),(8445,8080),(8447,8090),(8448,8092),(8449,8093),(8450,8094),(8451,8095)):
         subprocess.run(["tailscale","serve","--bg",f"--https={port}",f"http://127.0.0.1:{target}"],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=50)
     status = json.loads(subprocess.check_output(["tailscale","status","--json"],stderr=subprocess.DEVNULL))

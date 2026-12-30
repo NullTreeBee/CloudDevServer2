@@ -46,9 +46,11 @@ def user_data(bootstrap_files, volume_id, config, hostname):
 
 
 class Workspace:
-    def __init__(self, ec2, ssm, env, bootstrap_files, budgets=None):
+    def __init__(self, ec2, ssm, env, bootstrap_files, budgets=None, sns=None, pricing=None):
         self.ec2, self.ssm, self.env, self.bootstrap_files = ec2, ssm, env, bootstrap_files
         self.budgets = budgets
+        self.sns = sns
+        self.pricing = pricing
         self.installation = env["INSTALLATION"]
         self.volume = env["VOLUME"]
         self.tag = {"Key": INSTALLATION_TAG, "Value": self.installation}
@@ -268,6 +270,54 @@ class Workspace:
             TimeoutSeconds=600,Comment="CloudDevServer2 verified Codex setup")
         return None,result["Command"]["CommandId"]
 
+    def install_hub(self,instance_id,command_id=None):
+        if not command_id:
+            result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["HUB_DOCUMENT"],
+                TimeoutSeconds=300,Comment="CloudDevServer2 private development hub")
+            return None,result["Command"]["CommandId"]
+        try:invocation=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+        except Exception as exc:
+            if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
+            raise
+        if invocation["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
+        output=invocation.get("StandardOutputContent","").strip()
+        if invocation["Status"]=="Success" and re.fullmatch(r"hub [0-9a-f]{16}",output):
+            return output.split()[1],command_id
+        return False,command_id
+
+    def request_idle_stop(self,instance_id):
+        return self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["IDLE_DOCUMENT"],
+            TimeoutSeconds=60,Comment="Recheck workspace inactivity before optional stop")
+
+    def hourly_price(self,region,instance_type):
+        """Public Linux shared-tenancy on-demand list price; fail closed on ambiguity."""
+        from decimal import Decimal, InvalidOperation
+        if not self.pricing:return None
+        filters={"regionCode":region,"instanceType":instance_type,"operatingSystem":"Linux",
+            "tenancy":"Shared","preInstalledSw":"NA","capacitystatus":"Used","licenseModel":"No License required"}
+        page=self.pricing.get_products(ServiceCode="AmazonEC2",Filters=[
+            {"Type":"TERM_MATCH","Field":k,"Value":v} for k,v in filters.items()],MaxResults=100)
+        if page.get("NextToken"):return None
+        values=set()
+        for raw in page.get("PriceList",[]):
+            product=json.loads(raw)
+            if product.get("product",{}).get("productFamily")!="Compute Instance":continue
+            for term in product.get("terms",{}).get("OnDemand",{}).values():
+                for dim in term.get("priceDimensions",{}).values():
+                    if dim.get("unit")=="Hrs" and dim.get("beginRange")=="0" and dim.get("endRange")=="Inf":
+                        try:
+                            x=Decimal(dim.get("pricePerUnit",{}).get("USD","invalid"))
+                            if x.is_finite() and 0<x<1000:values.add(float(x))
+                        except (InvalidOperation,TypeError):pass
+        return values.pop() if len(values)==1 else None
+
+    def notify_completion(self,count):
+        if self.sns and self.env.get("AGENT_TOPIC"):
+            self.sns.publish(TopicArn=self.env["AGENT_TOPIC"],Subject="CloudDevServer2 agent update",
+                Message=f"{count} Codex turn(s) finished. Open your private Development Hub to review outcomes.")
+            return True
+        return False
+
     def diagnostics(self,instance_id,command_id=None):
         if not command_id:
             result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["DIAGNOSTICS_DOCUMENT"],
@@ -300,6 +350,9 @@ class Workspace:
             if type(load) in (float,int) and 0<=load<=100000:safe["load_1m"]=load
             version=data.get("codex_version")
             if isinstance(version,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):safe["codex_version"]=version
+            activity=data.get("hub_activity")
+            if isinstance(activity,dict) and all(type(activity.get(k)) is bool for k in ("known","idle")) and all(type(activity.get(k)) is int and 0<=activity[k]<=limit for k,limit in (("agents",40),("previews",4),("completed",10**12))):
+                safe["hub_activity"]={k:activity[k] for k in ("known","idle","agents","previews","completed")}
             if isinstance(data.get("ai_usage"),dict):
                 from clouddev.providers import PROVIDERS
                 usage=data["ai_usage"];rows=usage.get("providers",{})
@@ -371,6 +424,7 @@ def step(state, workspace, now):
     if not running:
         out["session_start"] = None
         out.pop("stop_at",None)
+        out.pop("idle_since",None)
     session = (now - datetime.fromisoformat(out["session_start"])).total_seconds() if out.get("session_start") else 0
     limit = out["runtime_seconds"] >= config["monthly_runtime_hours"] * 3600
     if out.get("stop_requested"):
@@ -380,7 +434,7 @@ def step(state, workspace, now):
             return out
         if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
             return out
-        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","schedule-stop","cancel-scheduled-stop"}:
+        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"}:
             active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
                 step="emergency-stop",error="Stopped at operator request")
         out.pop("stop_requested",None)
@@ -395,8 +449,25 @@ def step(state, workspace, now):
             active(out).update(status="failed", step="scheduled-stop" if scheduled else "runtime-limit", error="Scheduled stop reached" if scheduled else "Runtime allowance reached")
         return out
     job = active(out)
+    if job:out.pop("idle_since",None)
     if not job:
         out=schedule_backup(out,now)
+        if not active(out) and workspace.env.get("PRICE_LOOKUP")=="true":
+            last=out.get("compute_price_checked_at")
+            identity=config["region"]+"/"+config["instance_type"]
+            if not last or out.get("compute_price_identity")!=identity or (now-datetime.fromisoformat(last)).total_seconds()>=86400:
+                out["compute_price_checked_at"]=iso(now);out["compute_price_identity"]=identity
+                out.pop("compute_price_usd",None);out.pop("compute_alternatives",None)
+                try:
+                    price=workspace.hourly_price(config["region"],config["instance_type"])
+                    if price is not None:out["compute_price_usd"]=price
+                    candidates={}
+                    for size in ("t3a.medium","t3a.large","t3.medium","t3.large"):
+                        if size!=config["instance_type"]:
+                            value=workspace.hourly_price(config["region"],size)
+                            if value is not None:candidates[size]=value
+                    out["compute_alternatives"]=candidates
+                except Exception:pass
         if not active(out) and iid and power=="running" and workspace.env.get("DIAGNOSTICS_DOCUMENT"):
             last=out.get("diagnostic_attempt_at") or out.get("diagnostic_at")
             if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=300:
@@ -405,9 +476,33 @@ def step(state, workspace, now):
                 else:
                     out.pop("diagnostic_command",None);out["diagnostic_attempt_at"]=iso(now)
                     if isinstance(result,dict):
+                        previous_check=out.get("diagnostic_at")
+                        if previous_check and (now-datetime.fromisoformat(previous_check)).total_seconds()>600:out.pop("idle_since",None)
                         out["diagnostic_at"]=iso(now)
                         out["ai_usage"]=result.pop("ai_usage",None)
                         out["diagnostics"]=result
+                        if "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
+                            history=out.get("sizing_samples",[])
+                            history=[x for x in history if x.get("type")==config["instance_type"]][-11:]
+                            history.append({"type":config["instance_type"],"memory_mib":round(result["memory_used_percent"]*result["memory_total_mib"]/100),"load":result["load_1m"]})
+                            out["sizing_samples"]=history
+                        activity=result.get("hub_activity",{})
+                        if activity.get("known"):
+                            count=activity["completed"]
+                            previous=out.get("agent_completion_cursor",0 if config.get("notify_agent_completion") else count)
+                            if config.get("notify_agent_completion") and count>previous:
+                                try:
+                                    if workspace.notify_completion(count-previous):out["agent_completion_cursor"]=count
+                                except Exception:pass # notification is best-effort, retry next diagnostic
+                            else:out["agent_completion_cursor"]=count
+                        if config.get("idle_minutes",0) and activity.get("known") and activity.get("idle") and workspace.env.get("IDLE_DOCUMENT"):
+                            since=out.setdefault("idle_since",iso(now))
+                            if (now-datetime.fromisoformat(since)).total_seconds()>=config["idle_minutes"]*60:
+                                workspace.request_idle_stop(iid)
+                                out.pop("idle_since",None)
+                                out["idle_stop_requested_at"]=iso(now)
+                        else:out.pop("idle_since",None)
+                    else:out.pop("idle_since",None)
         return out
     if job["action"] in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}: 
         return out  # independent immutable updater owns this job
@@ -456,7 +551,7 @@ def step(state, workspace, now):
             if not workspace.attach(iid):
                 job["step"] = "attaching-storage"
             elif power == "running":
-                health, command = ("ready",job.get("health_command")) if job.get("provider_command") or job.get("codex_command") or job.get("codex_finished") else workspace.health(iid, job.get("health_command"))
+                health, command = ("ready",job.get("health_command")) if job.get("provider_command") or job.get("codex_command") or job.get("codex_finished") or job.get("hub_command") or job.get("hub_finished") else workspace.health(iid, job.get("health_command"))
                 job["health_command"] = command
                 job["step"] = "initializing-tools"
                 if health == "ready" or job.get("provider_command"):
@@ -471,6 +566,14 @@ def step(state, workspace, now):
                         else:
                             out.setdefault("tool_versions",{})["codex"]=result
                             out.pop("codex_setup_error",None)
+                    if workspace.env.get("HUB_DOCUMENT") and not job.get("hub_finished"):
+                        result,command=workspace.install_hub(iid,job.get("hub_command"))
+                        job.update(hub_command=command,step="installing-hub")
+                        if result is None:return out
+                        job["hub_finished"]=True
+                        if result is False:out["hub_setup_error"]="Hub unavailable; retry from Workspace."
+                        else:
+                            out["hub_version"]=result;out.pop("hub_setup_error",None)
                     if out.get("ai",{}).get("providers"):
                         success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
                         job.update(provider_command=command,step="restoring-ai-settings")
@@ -541,6 +644,10 @@ def step(state, workspace, now):
             out["instance_id"] = None
             out.pop("tailnet_dns", None)
             out.pop("tool_versions",None)
+            out.pop("hub_version",None)
+            out.pop("hub_setup_error",None)
+            out.pop("agent_completion_cursor",None)
+            out.pop("sizing_samples",None)
             out.pop("diagnostics",None)
             out.pop("diagnostic_at",None)
             out.pop("diagnostic_attempt_at",None)
@@ -650,6 +757,17 @@ def step(state, workspace, now):
                 out["diagnostics"]=result
                 out["diagnostic_at"]=iso(now)
                 done("Workspace health updated")
+    elif action=="install-hub":
+        if power!="running" or not workspace.env.get("HUB_DOCUMENT"):fail("Start workspace and install the hub infrastructure first")
+        else:
+            result,command=workspace.install_hub(iid,job.get("command_id"))
+            job.update(command_id=command,step="installing-hub")
+            if result is False:
+                out["hub_setup_error"]="Hub update deferred or failed; existing Files retained. Stop agent and preview tasks, then retry."
+                fail("Hub installation not completed")
+            elif isinstance(result,str):
+                out["hub_version"]=result;out.pop("hub_setup_error",None)
+                done("Private Development Hub ready")
     elif action=="install-codex":
         if power!="running":fail("Workspace must remain running")
         else:

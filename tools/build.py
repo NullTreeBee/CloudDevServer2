@@ -2,6 +2,7 @@
 """Generate a self-contained AWS CloudFormation installer; no AWS/network calls."""
 import base64
 import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -173,7 +174,7 @@ def template():
             "mainSteps": [{"action": "aws:runShellScript", "name": "health", "inputs": {"runCommand": [
                 "if test -f /var/lib/dev-platform-failed; then echo failed; elif test -f /var/lib/dev-platform-ready; then echo ready; else echo initializing; fi"]}}]}})
     pair_source = base64.b64encode((ROOT/"cloud-init"/"pair.py").read_bytes()).decode()
-    r["PairDocument"] = resource("AWS::SSM::Document", {"DocumentType":"Command","DocumentFormat":"JSON",
+    r["PairDocument"] = resource("AWS::SSM::Document", {"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Enroll only this workspace in Tailscale",
             "parameters":{"JobId":{"type":"String","allowedPattern":"[a-zA-Z0-9-]{16,64}","interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"pair","inputs":{"timeoutSeconds":"300","runCommand":[
@@ -185,6 +186,21 @@ def template():
         "Content":{"schemaVersion":"2.2","description":"Install the pinned, checksum-verified Codex CLI as the developer",
             "mainSteps":[{"action":"aws:runShellScript","name":"codexSetup","inputs":{"timeoutSeconds":"600","runCommand":[
                 "set -eu; mountpoint -q /srv/dev; id dev >/dev/null; printf %s '"+codex_encoded+"' | base64 -d | runuser -u dev -- env HOME=/srv/dev/home AWS_EC2_METADATA_DISABLED=true python3 -I -"]}}]}})
+    hub_files={name:(ROOT/"hub"/name).read_text() for name in ("server.py","gitops.py","agents.py","previews.py","github_login.py","index.html","style.css","app.js")}
+    hub_files["files.py"]=(ROOT/"cloud-init"/"files.py").read_text()
+    hub_bundle=base64.b64encode(gzip.compress(json.dumps(hub_files).encode(),mtime=0)).decode()
+    hub_source=base64.b64encode(("HUB_BUNDLE="+repr(hub_bundle)+"\n"+(ROOT/"cloud-init"/"hub_setup.py").read_text()).encode()).decode()
+    r["HubDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
+        "Content":{"schemaVersion":"2.2","description":"Install the fixed versioned private development hub",
+            "mainSteps":[{"action":"aws:runShellScript","name":"hubSetup","inputs":{"timeoutSeconds":"300","runCommand":[
+                "set -eu; printf %s '"+hub_source+"' | base64 -d | python3 -I -"]}}]}})
+    activity_source=(ROOT/"cloud-init"/"idle_check.py").read_text()
+    idle_source=base64.b64encode((activity_source+"\nif activity().get('idle'):\n    subprocess.run(['systemctl','poweroff'],check=True,timeout=15)\nelse: print('busy')\n").encode()).decode()
+    r["IdleDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
+        "Content":{"schemaVersion":"2.2","description":"Recheck inactivity on the instance before an optional idle stop",
+            "mainSteps":[{"action":"aws:runShellScript","name":"idleStop","inputs":{"timeoutSeconds":"60","runCommand":[
+                "printf %s '"+idle_source+"' | base64 -d | python3 -I -"]}}]}})
+    r["AgentNotifications"]=resource("AWS::SNS::Topic",{"Subscription":[{"Protocol":"email","Endpoint":ref("AdminEmail")}]})
     tool_source=base64.b64encode(((ROOT/"clouddev"/"releases.py").read_text()+"\nCODEX_SOURCE="+repr(codex_source)+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
     r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
         "Content":{"schemaVersion":"2.2","description":"Install one verified, signed workspace tool release",
@@ -192,8 +208,8 @@ def template():
             "mainSteps":[{"action":"aws:runShellScript","name":"toolUpdate","inputs":{"timeoutSeconds":"600","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_Digest\"; tmp=$(mktemp /run/clouddev2-tool-update.XXXXXX.py); printf %s '"+tool_source+"' | base64 -d > \"$tmp\"; "
                     "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' '${ReleaseKey.Arn}' \"$SSM_Digest\"")]}}]}})
-    diagnostics_source=base64.b64encode((ROOT/"cloud-init"/"diagnostics.py").read_bytes()).decode()
-    r["DiagnosticsDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON",
+    diagnostics_source=base64.b64encode((activity_source+"\n"+(ROOT/"cloud-init"/"diagnostics.py").read_text()).encode()).decode()
+    r["DiagnosticsDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Read only non-secret service and storage health",
             "mainSteps":[{"action":"aws:runShellScript","name":"diagnostics","inputs":{"timeoutSeconds":"60","runCommand":[
                 "printf %s '"+diagnostics_source+"' | base64 -d | python3 -I -"]}}]}})
@@ -231,7 +247,7 @@ def template():
            "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_KEY":get("ReleaseKey","Arn")}
     worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
-                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,policy("kms:GetPublicKey",get("ReleaseKey","Arn")),
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
         policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
@@ -251,7 +267,8 @@ def template():
         policy("ec2:CreateSnapshot", arn("ec2","snapshot/*"), requested),
         policy("iam:PassRole", get("InstanceRole", "Arn"), {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}),
         policy("ssm:DescribeInstanceInformation", "*", region),
-        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}"),arn("ssm","document/${CodexDocument}")]),
+        policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}"),arn("ssm","document/${CodexDocument}"),arn("ssm","document/${HubDocument}"),arn("ssm","document/${IdleDocument}")]),
+        policy("sns:Publish",ref("AgentNotifications")),policy("pricing:GetProducts","*"),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
         policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage]),
         policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
@@ -289,7 +306,8 @@ def template():
     r["UpdaterFunction"]=lambda_fn("updater",bundle(["config","providers","infrastructure","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
         "UpdaterRole",{**env,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-"),"HTTP_API":ref("HttpApi")},timeout=55,concurrency=1)
     for name in ("Api","Runner"):
-        r[name+"Version"]=resource("AWS::Lambda::Version",{"FunctionName":ref(name+"Function")})
+        fingerprint=hashlib.sha256(json.dumps(r[name+"Function"]["Properties"],sort_keys=True).encode()).hexdigest()
+        r[name+"Version"]=resource("AWS::Lambda::Version",{"FunctionName":ref(name+"Function"),"Description":"CloudDevServer2 bundled "+fingerprint})
         r[name+"Alias"]=resource("AWS::Lambda::Alias",{"Name":"live","FunctionName":ref(name+"Function"),"FunctionVersion":get(name+"Version","Version")})
     for name in ("Api", "Runner", "Static","Recovery","Updater"):
         r[name+"Function"]["DependsOn"] = name+"Logs"
