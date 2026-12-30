@@ -4,10 +4,12 @@ import base64
 import gzip
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
+sys.path.insert(0,str(ROOT))
 
 
 AMI="{{resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id}}"
@@ -65,7 +67,14 @@ def lambda_fn(name, code, role_name, env, timeout=30, concurrency=None):
     return resource("AWS::Lambda::Function", props)
 
 
-def template():
+def template(public_modulus="",release_repo="NullTreeBee/CloudDevServer2"):
+    if public_modulus:
+        from clouddev.releases import publisher_modulus
+        publisher_modulus(public_modulus)
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",release_repo):
+        raise ValueError("Invalid release repository")
+    pinned_modulus=public_modulus or "disabled"
     r = {}
     parameters = {
         "AdminEmail": {"Type": "String", "AllowedPattern": "[^\\s@]+@[^\\s@]+\\.[^\\s@]+", "Description": "Cognito invitation and cost alerts"},
@@ -87,14 +96,6 @@ def template():
     r["ReleasesPolicy"] = resource("AWS::S3::BucketPolicy", {"Bucket":ref("Releases"),"PolicyDocument":{"Version":"2012-10-17",
         "Statement":[{"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":[get("Releases","Arn"),sub("${Releases.Arn}/*")],
                       "Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}})
-    r["ReleaseKey"]=resource("AWS::KMS::Key",{"Description":"CloudDevServer2 release publisher key",
-        "KeySpec":"RSA_3072","KeyUsage":"SIGN_VERIFY","KeyPolicy":{"Version":"2012-10-17","Statement":[
-            {"Sid":"EnableAccountIAM","Effect":"Allow","Principal":{"AWS":sub("arn:${AWS::Partition}:iam::${AWS::AccountId}:root")},"Action":"kms:*","Resource":"*"}]},
-        "Tags":common_tags},**retain)
-    r["PublisherPolicy"]=resource("AWS::IAM::ManagedPolicy",{"Description":"Optional scoped release publisher policy; not attached to runtime roles",
-        "PolicyDocument":{"Version":"2012-10-17","Statement":[
-            policy(["kms:Sign","kms:GetPublicKey"],get("ReleaseKey","Arn")),
-            policy(["s3:PutObject","s3:GetObject"],[sub("${Releases.Arn}/releases/*"),sub("${Releases.Arn}/catalog.json")])]}})
     r["Vpc"] = resource("AWS::EC2::VPC", {"CidrBlock": "10.78.0.0/24", "EnableDnsSupport": True,
         "EnableDnsHostnames": True, "Tags": common_tags})
     r["Subnet"] = resource("AWS::EC2::Subnet", {"VpcId": ref("Vpc"), "CidrBlock": "10.78.0.0/26",
@@ -123,7 +124,7 @@ def template():
     provider_stage=arn("ssm","parameter/clouddev2/${InstallationId}/providers/stage/*")
     provider_credentials=arn("ssm","parameter/clouddev2/${InstallationId}/providers/provider-credentials")
     secret_scope=[pair_parameter,provider_stage,provider_credentials]
-    instance_constraints=[policy("kms:GetPublicKey",get("ReleaseKey","Arn")),policy(["ssm:GetParameter","ssm:DeleteParameter"],secret_scope),
+    instance_constraints=[policy(["ssm:GetParameter","ssm:DeleteParameter"],secret_scope),
         policy("ssm:PutParameter",provider_credentials),policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),
         {"Effect":"Deny","Action":"ssm:GetParameter","NotResource":secret_scope},
         {"Effect":"Deny","Action":["ssm:GetParameters","ssm:GetParametersByPath"],"Resource":"*"}]
@@ -213,7 +214,7 @@ def template():
             "parameters":{"Digest":{"type":"String","allowedPattern":"[0-9a-f]{64}","interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"toolUpdate","inputs":{"timeoutSeconds":"600","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_Digest\"; tmp=$(mktemp /run/clouddev2-tool-update.XXXXXX.py); printf %s '"+tool_source+"' | base64 -d > \"$tmp\"; "
-                    "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' '${ReleaseKey.Arn}' \"$SSM_Digest\"")]}}]}})
+                    "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' '"+pinned_modulus+"' \"$SSM_Digest\"")]}}]}})
     diagnostics_source=base64.b64encode((activity_source+"\n"+(ROOT/"cloud-init"/"diagnostics.py").read_text()).encode()).decode()
     r["DiagnosticsDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Read only non-secret service and storage health",
@@ -243,18 +244,20 @@ def template():
         sub("arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/clouddev2-${InstallationId}-" + name + ":*"))
     ddb = policy(["dynamodb:GetItem", "dynamodb:PutItem"], get("State", "Arn"),
         {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [ref("InstallationId")]}})
-    r["ApiRole"] = role("lambda.amazonaws.com", [logs("api"),ddb,policy("kms:GetPublicKey",get("ReleaseKey","Arn")),policy("s3:ListBucket",get("Releases","Arn")),
-        policy("s3:GetObject",[sub("${Releases.Arn}/catalog.json"),sub("${Releases.Arn}/releases/*")]), policy(["ssm:PutParameter","ssm:DeleteParameter"], [pair_parameter,provider_stage]),
+    github_release_token=arn("ssm","parameter/clouddev2/${InstallationId}/releases/github-token")
+    r["ApiRole"] = role("lambda.amazonaws.com", [logs("api"),ddb,
+        policy("s3:GetObject",sub("${Releases.Arn}/releases/*")), policy(["ssm:PutParameter","ssm:DeleteParameter"], [pair_parameter,provider_stage]),
         policy("s3:PutObject",sub("${Releases.Arn}/releases/*")),
+        policy(["ssm:GetParameter","ssm:PutParameter","ssm:DeleteParameter"],github_release_token),
         policy("budgets:ViewBudget",[sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
-    r["StaticRole"] = role("lambda.amazonaws.com", [logs("static"),policy("kms:GetPublicKey",get("ReleaseKey","Arn")),policy("s3:ListBucket",get("Releases","Arn")),
+    r["StaticRole"] = role("lambda.amazonaws.com", [logs("static"),
         policy("s3:GetObject",[sub("${Releases.Arn}/current.json"),sub("${Releases.Arn}/releases/*")])])
     env = {"INSTALLATION": ref("InstallationId"), "TABLE": ref("State"), "VOLUME": ref("WorkspaceDisk"),
-           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_KEY":get("ReleaseKey","Arn")}
+           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":pinned_modulus}
     worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
-                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURES_DOCUMENT":ref("FeaturesDocument"),"IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId")}
-    r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,policy("kms:GetPublicKey",get("ReleaseKey","Arn")),
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURES_DOCUMENT":ref("FeaturesDocument"),"IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId"),"UPDATER_FUNCTION":sub("clouddev2-${InstallationId}-updater")}
+    r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
         policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
         policy("ec2:RunInstances", [sub("arn:${AWS::Partition}:ec2:${AWS::Region}::image/${Ami}"),
@@ -275,6 +278,7 @@ def template():
         policy("ssm:DescribeInstanceInformation", "*", region),
         policy("ssm:SendCommand", [arn("ssm","document/${HealthDocument}"),arn("ssm","document/${PairDocument}"),arn("ssm","document/${ToolDocument}"),arn("ssm","document/${DiagnosticsDocument}"),arn("ssm","document/${ProvidersDocument}"),arn("ssm","document/${DiscoveryDocument}"),arn("ssm","document/${CodexDocument}"),arn("ssm","document/${HubDocument}"),arn("ssm","document/${FeaturesDocument}"),arn("ssm","document/${IdleDocument}")]),
         policy("sns:Publish",ref("AgentNotifications")),policy("pricing:GetProducts","*"),
+        policy("lambda:InvokeFunction",arn("lambda","function:clouddev2-${InstallationId}-updater")),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
         policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage]),
         policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
@@ -292,7 +296,7 @@ def template():
     functions=[arn("lambda","function:clouddev2-${InstallationId}-"+name) for name in ("api","runner")]
     aliases=[arn("lambda","function:clouddev2-${InstallationId}-"+name+":live") for name in ("api","runner")]
     qualifiers=[arn("lambda","function:clouddev2-${InstallationId}-"+name+":*") for name in ("api","runner")]
-    r["UpdaterRole"]=role("lambda.amazonaws.com",[logs("updater"),ddb,policy("kms:GetPublicKey",get("ReleaseKey","Arn")),
+    r["UpdaterRole"]=role("lambda.amazonaws.com",[logs("updater"),ddb,
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),
         policy(["lambda:GetFunctionConfiguration","lambda:UpdateFunctionCode","lambda:PublishVersion","lambda:ListVersionsByFunction"],functions),
         policy(["lambda:GetAlias","lambda:UpdateAlias"],aliases+functions),
@@ -302,13 +306,13 @@ def template():
         policy(["apigateway:GET","apigateway:PATCH"],sub("arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/stages/$default"))])
     r["RecoveryRole"]=role("lambda.amazonaws.com",[logs("recovery")]+r["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1:])
     r["ApiFunction"] = lambda_fn("api", bundle(["config","providers","infrastructure","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
-        "ApiRole", {**env, "CLIENT_ID": ref("Client")})
+        "ApiRole", {**env, "CLIENT_ID": ref("Client"),"RELEASE_REPO":release_repo})
     r["RunnerFunction"] = lambda_fn("runner", bundle(["config","providers","infrastructure","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
         {"BOOTSTRAP_FILES": bootstrap}), "RunnerRole", worker_env, timeout=55, concurrency=1)
     r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets}),
-        "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases"),"RELEASE_KEY":get("ReleaseKey","Arn")})
+        "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":pinned_modulus})
     r["RecoveryFunction"]=lambda_fn("recovery",bundle(["config","providers","infrastructure","state","store","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
-        "RecoveryRole",{**env,"CLIENT_ID":ref("Client")})
+        "RecoveryRole",{**env,"CLIENT_ID":ref("Client"),"RELEASE_REPO":release_repo})
     r["UpdaterFunction"]=lambda_fn("updater",bundle(["config","providers","infrastructure","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
         "UpdaterRole",{**env,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-"),"HTTP_API":ref("HttpApi")},timeout=55,concurrency=1)
     for name in ("Api","Runner"):
@@ -327,7 +331,7 @@ def template():
     for idx,path in enumerate(sorted(assets.keys() | {"/config.json","/recovery","/recovery/app.js","/recovery/style.css","/recovery/manifest.webmanifest"})):
         r["StaticRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":"GET "+path,"Target":sub("integrations/${StaticIntegration}")})
-    for idx,(method,path) in enumerate((("GET","status"),("GET","usage"),("GET","catalog"),("POST","catalog-release"),("POST","jobs"),("POST","approve"),("POST","cancel"),("POST","pair"),("POST","providers"),("POST","release"),("POST","stop-now"))):
+    for idx,(method,path) in enumerate((("GET","status"),("GET","usage"),("GET","catalog"),("POST","catalog-release"),("POST","jobs"),("POST","approve"),("POST","cancel"),("POST","pair"),("POST","providers"),("POST","release"),("POST","stop-now"),("POST","release-source"))):
         r["ApiRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":method+" /api/"+path,"Target":sub("integrations/${ApiIntegration}"),
             "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})
@@ -340,18 +344,29 @@ def template():
         "Targets":[{"Id":"Runner","Arn":ref("RunnerAlias"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
     r["TickInvoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction","FunctionName":ref("RunnerAlias"),
         "Principal":"events.amazonaws.com","SourceArn":get("Tick","Arn")})
-    r["UpdateTick"]=resource("AWS::Events::Rule",{"ScheduleExpression":"rate(1 minute)","State":"ENABLED",
-        "Targets":[{"Id":"Updater","Arn":get("UpdaterFunction","Arn"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
-    r["UpdateTickInvoke"]=resource("AWS::Lambda::Permission",{"Action":"lambda:InvokeFunction","FunctionName":ref("UpdaterFunction"),
-        "Principal":"events.amazonaws.com","SourceArn":get("UpdateTick","Arn")})
+    # Dedicated updater remains separately privileged, but the one-minute
+    # lifecycle worker invokes it only while a reviewed update is in flight.
+    r["UpdaterAsyncConfig"]=resource("AWS::Lambda::EventInvokeConfig",{
+        "FunctionName":ref("UpdaterFunction"),"Qualifier":"$LATEST",
+        "MaximumRetryAttempts":0,"MaximumEventAgeInSeconds":60})
     return {"AWSTemplateFormatVersion":"2010-09-09","Description":"CloudDevServer2 isolated mobile management plane (preview)",
             "Parameters":parameters,"Conditions":{"BedrockAllowed":{"Fn::Equals":[ref("AllowBedrock"),"true"]}},
-            "Resources":r,"Outputs":{"ControllerURL":{"Value":callback},"InstallationId":{"Value":ref("InstallationId")},"ReleaseKeyArn":{"Value":get("ReleaseKey","Arn")},"ReleaseBucket":{"Value":ref("Releases")},"PublisherPolicyArn":{"Value":ref("PublisherPolicy")}}}
+            "Resources":r,"Outputs":{"ControllerURL":{"Value":callback},"InstallationId":{"Value":ref("InstallationId")},"ReleaseBucket":{"Value":ref("Releases")},"ReleaseRepository":{"Value":release_repo}}}
 
 
 def main():
+    import argparse,subprocess,sys
+    sys.path.insert(0,str(ROOT))
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--public-key",type=Path,help="Publisher RSA public PEM; required for signed updates")
+    parser.add_argument("--release-repo",default="NullTreeBee/CloudDevServer2")
+    args=parser.parse_args()
+    modulus=""
+    if args.public_key:
+        from clouddev.releases import rsa_modulus
+        modulus=rsa_modulus(subprocess.check_output(["openssl","pkey","-pubin","-in",str(args.public_key),"-outform","DER"]))
     DIST.mkdir(exist_ok=True)
-    data=json.dumps(template(),sort_keys=True,separators=(",",":")).encode()
+    data=json.dumps(template(modulus,args.release_repo),sort_keys=True,separators=(",",":")).encode()
     path=DIST/"clouddev2-bootstrap.json";path.write_bytes(data)
     print(f"{path}: {len(data):,} bytes")
     if len(data)>51200:

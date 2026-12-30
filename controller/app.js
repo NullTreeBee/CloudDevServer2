@@ -166,12 +166,13 @@ function renderSettingsSummary(){
     ["EC2 compute estimate (month to date)",rate?"$"+(hours*rate).toFixed(2):"Unknown – use hourly price override or price lookup"],
     ["Provisioned active disks",storage+" GiB · "+(gp3?"$"+(storage*gp3).toFixed(2)+"/month estimated":"set regional gp3 rate for monthly estimate")],
     ["Retained storage",(state.retained_volumes||[]).length+" extra volume(s), "+(state.snapshots||[]).length+" recorded snapshot(s) · additional charges possible"],
-    ["Always-on management","Release signing key, state, request processing and logs remain when EC2 stops."],
+    ["Always-on management","State, cached releases, request processing and logs remain when EC2 stops. No dedicated release signing key."],
     ["External AI","Separate provider invoices; AWS Bedrock is included in the reported AWS total."]
   ];
   $("cost-breakdown").replaceChildren(...rows.map(([label,value])=>{const row=element("div","","job");row.append(element("strong",label),element("p",value));return row;}));
 }
 $("settings-ai").onclick=()=>document.querySelector('[data-page="ai"]').click();
+$("settings-updates").onclick=()=>document.querySelector('[data-page="maintenance"]').click();
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status));
   const power=state.power||"absent";
@@ -331,12 +332,13 @@ $("provider-form").onsubmit=e=>{
  sendAi(next,name!=="bedrock"&&key?name:null,name!=="bedrock"?key:null);
 };
 $("ai-limits").onsubmit=e=>{e.preventDefault();const next=aiConfig();next.default=$("default-model").value||null;next.concurrency=Number($("ai-concurrency").value);next.rpm=Number($("ai-rpm").value);next.tpm=Number($("ai-tpm").value);sendAi(next);};
-let catalogChecked=0;
+
 async function checkCatalog(){
   if(!token)return;
-  $("catalog-status").textContent="Checking verified release catalogue…";
+  $("catalog-status").textContent="Checking immutable GitHub Releases…";
+  $("release-catalog").replaceChildren();
   try{
-    const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();catalogChecked=Date.now();
+    const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();
     $("catalog-status").textContent=result.entries.length?"Signed releases":"No signed releases published yet.";
     for(const item of result.entries){
       const row=element("div","","job");row.append(element("h3",item.component+" · "+item.version),element("p",item.summary));
@@ -345,6 +347,17 @@ async function checkCatalog(){
   }catch(e){$("catalog-status").textContent="Could not verify release catalogue: "+e.message;}
 }
 $("check-updates").onclick=checkCatalog;
+async function saveReleaseSource(value){
+  if(!token||busy)return;busy=true;
+  try{const result=await api("release-source",{token:value});
+    $("release-source-status").textContent=result.connected?"Repository access saved.":"Repository access removed.";
+    $("release-catalog").replaceChildren();
+    $("catalog-status").textContent="Check for updates when ready.";
+  }catch(e){$("release-source-status").textContent=e.message;if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("release-source-status").append(sign);}}
+  finally{busy=false;}
+}
+$("release-source-form").onsubmit=e=>{e.preventDefault();const field=$("release-source-token");const value=field.value;field.value="";saveReleaseSource(value);};
+$("clear-release-source").onclick=()=>saveReleaseSource(null);
 $("rollback-infra").onclick=()=>submitJob("rollback-infrastructure");
 
 async function refreshUsage(){
@@ -371,7 +384,7 @@ for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mu
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
 $("stop-now").onclick=()=>mutate("stop-now",{});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};
-document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");if(b.dataset.page==="maintenance"&&Date.now()-catalogChecked>300000)checkCatalog();});
+document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");});
 try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}
 if(!location.pathname.startsWith("/recovery")&&"serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 setInterval(()=>{

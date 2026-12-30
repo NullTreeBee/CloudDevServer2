@@ -2,11 +2,10 @@
 
 V2 uses an independent serverless management plane. The current implementation
 uses a single self-contained CloudFormation installer, an HTTP API serving a
-public static login shell plus JWT-protected operations, a private S3 signed
-release bucket, Cognito with MFA and invite-only users, DynamoDB conditional
+public static login shell plus JWT-protected operations, a private S3 release staging bucket, Cognito with MFA and invite-only users, DynamoDB conditional
 revisions, and a scheduled reserved-concurrency Lambda runner. It invokes
-allowlisted AWS APIs directly; there is no GitHub runner or arbitrary build
-command. This differs from the initial proposed CloudFront/Step Functions/
+allowlisted AWS APIs directly; no GitHub runner or arbitrary build
+command is needed at runtime. This differs from the initial proposed CloudFront/Step Functions/
 CodeBuild/Terraform architecture to minimize deployment dependencies and avoid
 a general-purpose infrastructure deployment role.
 
@@ -28,16 +27,24 @@ bounded steps and reports an error, but live failure-recovery validation is
 required. Retained disks, snapshots and controller services incur ongoing AWS
 costs; alerts aren't spending caps.
 
-Signed releases use an installation-specific KMS RSA signing key (non-exportable), a signed catalogue and content-addressed
-private S3 storage. The browser shell has an independent built-in recovery
-view and recovery API. A separate scheduled immutable updater can publish code
+Versioned immutable GitHub Releases contain a publisher-signed catalogue and
+packages. A reviewed release installer pins the publisher public RSA key; AWS
+never provisions or stores a dedicated signing key. Only selected, verified
+packages are staged in content-addressed private S3; the installed controller
+continues serving without access to GitHub. The browser shell has an independent
+built-in recovery view and recovery API. The existing one-minute lifecycle
+worker dispatches a separate immutable updater only for active update jobs.
+The updater can publish code
 only to the two known Lambda functions (API and runner), test a candidate health
 marker, then compare-and-swap its live alias. Previous published versions allow
 rollback. This deliberately does not grant new IAM privileges or general
 CloudFormation execution. Tool updates use a fixed SSM document that rechecks
 the signed payload and the pinned upstream archive digest; candidates run as
 dev and service links are rolled back on failed health where possible.
-An explicitly authorized publisher can publish signed packages; runtime roles only retrieve the public key. No signing private key is shipped. The fixed Codex setup document and signed tool updater run the full package installer under dev; versioned package selection, configuration and chat history persist on the encrypted workspace disk. Remote control is opt-in and no new public listener is created. Signed JavaScript and Lambda code are trusted
+A publisher can prepare signed GitHub Release assets outside AWS; the signing
+private key is never shipped. A scoped GitHub read-only token is optional for
+manual package uploads and held in a standard encrypted Parameter Store entry
+accessible only to the authenticated management API and recovery API. The fixed Codex setup document and signed tool updater run the full package installer under dev; versioned package selection, configuration and chat history persist on the encrypted workspace disk. Remote control is opt-in and no new public listener is created. Signed JavaScript and Lambda code are trusted
 publisher code. New privileges, resource types, network/region changes and
 updater/recovery changes still need a separately authorized stack update.
 
@@ -74,7 +81,7 @@ Lambda log retention and API default rate/burst with bounded rollback.
 - [ ] Validate the fixed SSM docs, upgrade health, failure reconciliation and
   AWS permissions on a disposable V2 workspace.
 - [x] Provider management, fixed inference gateway, local rate control, model discovery, and reported usage.
-- [x] Automatically provisioned signing key, signed catalogue, typed infrastructure controls and rollback.
+- [x] GitHub Release distribution, pinned publisher verification, typed infrastructure controls and rollback.
 - [ ] Live provider-specific tool call and streaming validation, real phone-only production acceptance.
 - [ ] OpenCode agent-task concurrency, exact external-provider cost integration, and separately authorized arbitrary infrastructure changes.
 

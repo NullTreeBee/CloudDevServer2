@@ -180,7 +180,7 @@ budget actuals and estimated compute and selected-disk storage charges. The regi
 rate must be entered explicitly before a storage estimate is shown; for example, enter 93
 for a quoted rate of USD 0.093 per GiB-month. The estimate is not a current bill or a hard cap.
 Root storage is counted only when compute exists; retained volumes, snapshots, extra IOPS,
-IPv4, management requests/logs, release signing, transfer, taxes and separate AI invoices
+IPv4, management requests/logs, cached release storage, transfer, taxes and separate AI invoices
 can add charges.
 
 This adds a fixed SSM document and requires a reviewed management-stack update for an

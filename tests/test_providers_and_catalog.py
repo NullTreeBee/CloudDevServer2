@@ -14,7 +14,7 @@ from clouddev.api import route
 from clouddev.providers import initial, proposal, managed_config, validate
 from clouddev.state import new_request, approve, active
 from clouddev.infrastructure import DEFAULT, step
-from clouddev.releases import kms_modulus, validate_release, ReleaseStore
+from clouddev.releases import rsa_modulus, validate_release, ReleaseStore
 
 spec=importlib.util.spec_from_file_location("gateway",ROOT/"cloud-init/ai_gateway.py")
 gateway=importlib.util.module_from_spec(spec);spec.loader.exec_module(gateway)
@@ -76,9 +76,7 @@ class Catalog(unittest.TestCase):
         cls.directory=tempfile.TemporaryDirectory();cls.key=Path(cls.directory.name)/"key.pem"
         subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072","-out",str(cls.key)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         der=subprocess.check_output(["openssl","pkey","-in",str(cls.key),"-pubout","-outform","DER"])
-        client=Mock();client.get_public_key.return_value={"KeyUsage":"SIGN_VERIFY","KeySpec":"RSA_3072","SigningAlgorithms":["RSASSA_PKCS1_V1_5_SHA_256"],"PublicKey":der}
-        cls.modulus=kms_modulus(client,"test-signing-key")
-        client.get_public_key.assert_called_once()
+        cls.modulus=rsa_modulus(der)
     @classmethod
     def tearDownClass(cls):cls.directory.cleanup()
     def sign(self,payload):
@@ -91,9 +89,12 @@ class Catalog(unittest.TestCase):
         item={"digest":digest,"component":"infrastructure","version":"2.1.0","summary":"Retention"}
         catalog=self.sign({"schema":5,"api_version":1,"version":"2.1.0","entries":[item]})
         client=Mock()
-        client.get_object.side_effect=lambda **k:{"Body":io.BytesIO(json.dumps(catalog if k["Key"]=="catalog.json" else package).encode())}
-        store=ReleaseStore(client,"private",self.modulus)
+        source=Mock();source.latest.return_value=("2.1.0",{})
+        source.bundle.side_effect=lambda assets,name:catalog if name=="catalog.json" else package
+        store=ReleaseStore(client,"private",self.modulus,source)
         self.assertEqual(store.listed(digest)["infrastructure"],DEFAULT)
+        client.put_object.assert_called_once()
+        self.assertEqual(client.put_object.call_args.kwargs["Key"],"releases/"+digest+".json")
         catalog["payload"]=base64.b64encode(b"tampered").decode()
         with self.assertRaises(ValueError):store.catalog()
     def test_infrastructure_change_and_rollback(self):
@@ -127,7 +128,9 @@ class Catalog(unittest.TestCase):
         source=json.loads((ROOT/"installer/clouddev2-bootstrap.json").read_text())
         self.assertEqual(set(source["Parameters"]),{"AdminEmail","AllowBedrock"})
         resources=source["Resources"]
-        self.assertEqual(resources["ReleaseKey"]["Properties"]["KeyUsage"],"SIGN_VERIFY")
+        self.assertNotIn("ReleaseKey",resources)
+        self.assertNotIn("PublisherPolicy",resources)
+        self.assertNotIn("AWS::KMS::Key",{r["Type"] for r in resources.values()})
         for name,obj in resources.items():
             if obj["Type"]=="AWS::IAM::Role":
                 self.assertNotIn('"kms:Sign"',json.dumps(obj))
