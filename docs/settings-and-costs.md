@@ -110,12 +110,11 @@ every minute. Inactive update checks no longer use a separate scheduled worker;
 updates wake the separately privileged updater only when needed. Configure
 manual/less frequent diagnostics in Workspace configuration; idle stop and
 completion notifications still request five-minute diagnostics when enabled.
-Release signing uses an external publisher key pinned by the signed installer,
-so new installs avoid a dedicated KMS signing key charge. The preview installer
-intentionally cannot activate signed releases; use the publisher installer.
+Updates use immutable releases from the pinned repository and SHA-256 checks;
+new installs need no release signing key or dedicated KMS key charge.
 Existing retained legacy signing keys may still incur charges. Successful periodic Lambda system logs are suppressed, preserving
 warnings/errors, application logs and durable job history. Legacy noncurrent
-catalogue object versions expire after 90 days; current catalogues and signed
+catalogue object versions expire after 90 days; current catalogues and verified
 release packages needed for rollback are retained.
 
 ## Managed AI usage allowances
@@ -158,7 +157,7 @@ Use the generated installer to update **only the V2 stack** once. Review the
 CloudFormation change set, including the fixed feature SSM document and owned
 EC2 credit-mode permission. Do not deploy over V1. The stack update includes
 new built-in controller/worker/API/updater versions and changed SSM documents.
-A previously activated signed controller may still display its older interface;
+If transitioning from the old signed-package format, roll back to the built-in controller before the stack update (see the installation guide);
 open `/recovery` to reach the new built-in UI. Save feature settings to apply
 the feature-aware Hub to an existing running workspace. Do not change the
 stack and run a managed update concurrently.

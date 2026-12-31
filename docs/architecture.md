@@ -27,9 +27,10 @@ bounded steps and reports an error, but live failure-recovery validation is
 required. Retained disks, snapshots and controller services incur ongoing AWS
 costs; alerts aren't spending caps.
 
-Versioned immutable GitHub Releases contain a publisher-signed catalogue and
-packages. A reviewed release installer pins the publisher public RSA key; AWS
-never provisions or stores a dedicated signing key. Only selected, verified
+Versioned immutable GitHub Releases contain a catalogue and packages.
+A reviewed installer pins the repository name and numeric ID, and the API
+verifies GitHub's SHA-256 asset digests. AWS provisions no dedicated signing
+key. Only selected, verified
 packages are staged in content-addressed private S3; the installed controller
 continues serving without access to GitHub. The browser shell has an independent
 built-in recovery view and recovery API. The existing one-minute lifecycle
@@ -39,13 +40,19 @@ only to the two known Lambda functions (API and runner), test a candidate health
 marker, then compare-and-swap its live alias. Previous published versions allow
 rollback. This deliberately does not grant new IAM privileges or general
 CloudFormation execution. Tool updates use a fixed SSM document that rechecks
-the signed payload and the pinned upstream archive digest; candidates run as
+the approved package digest and the pinned upstream archive digest; candidates run as
 dev and service links are rolled back on failed health where possible.
-A publisher can prepare signed GitHub Release assets outside AWS; the signing
-private key is never shipped. A scoped GitHub read-only token is optional for
-manual package uploads and held in a standard encrypted Parameter Store entry
-accessible only to the authenticated management API and recovery API. The fixed Codex setup document and signed tool updater run the full package installer under dev; versioned package selection, configuration and chat history persist on the encrypted workspace disk. Remote control is opt-in and no new public listener is created. Signed JavaScript and Lambda code are trusted
-publisher code. New privileges, resource types, network/region changes and
+GitHub Actions builds a draft release with its built-in token. A scoped
+read-only GitHub token is needed only to discover/download private releases,
+and is held in a standard encrypted Parameter Store entry accessible only to
+the authenticated management API and recovery API. The fixed Codex setup
+document and tool updater run the full package installer under dev; versioned
+package selection, configuration and chat history persist on the encrypted
+workspace disk. Remote control is opt-in and no new public listener is created.
+Released JavaScript and Lambda code are trusted repository code. Unlike an
+independent publisher signature, the trust model depends on GitHub HTTPS,
+immutable release metadata, repository security and scoped staging IAM.
+New privileges, resource types, network/region changes and
 updater/recovery changes still need a separately authorized stack update.
 
 The development hub extends the separate localhost Files service under dev, reached only via
@@ -60,7 +67,7 @@ the browser. Fixed provider destinations prevent arbitrary managed API URLs.
 The gateway enforces request concurrency, RPM and an approximate reserved
 TPM budget, and backs off on 429. It supports Chat Completions-compatible
 models and does not claim compatibility with every provider feature.
-The immutable updater also supports signed, verified changes to existing
+The immutable updater also supports verified changes to existing
 Lambda log retention and API default rate/burst with bounded rollback.
 
 ## Current implementation gates
@@ -70,7 +77,7 @@ Lambda log retention and API default rate/burst with bounded rollback.
 - [x] API authorization, conditional job approvals, AWS-native typed runner
   with provisioning, power control, configuration and budget updates.
 - [x] Private Tailscale enrollment, V1 workspace bootstrap port, SSH instructions.
-- [x] Snapshot / scheduled backup / compute teardown / restore, signed UI updates and rollback,
+- [x] Snapshot / scheduled backup / compute teardown / restore, verified UI updates and rollback,
   optional CLI, runtime and usage display.
 - [x] Development Hub: local Git and worktrees, browser Codex conversations and reviews, scoped previews, completion notices, pricing and idle controls.
 - [ ] Live isolated AWS deployment and IAM validation.

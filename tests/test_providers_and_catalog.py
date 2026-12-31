@@ -14,7 +14,7 @@ from clouddev.api import route
 from clouddev.providers import initial, proposal, managed_config, validate
 from clouddev.state import new_request, approve, active
 from clouddev.infrastructure import DEFAULT, step
-from clouddev.releases import rsa_modulus, validate_release, ReleaseStore
+from clouddev.releases import validate_release, ReleaseStore
 
 spec=importlib.util.spec_from_file_location("gateway",ROOT/"cloud-init/ai_gateway.py")
 gateway=importlib.util.module_from_spec(spec);spec.loader.exec_module(gateway)
@@ -140,31 +140,19 @@ class Providers(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())["providers"]["gemini"]["daily_reserved_tokens"],10000)
 
 class Catalog(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.directory=tempfile.TemporaryDirectory();cls.key=Path(cls.directory.name)/"key.pem"
-        subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072","-out",str(cls.key)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        der=subprocess.check_output(["openssl","pkey","-in",str(cls.key),"-pubout","-outform","DER"])
-        cls.modulus=rsa_modulus(der)
-    @classmethod
-    def tearDownClass(cls):cls.directory.cleanup()
-    def sign(self,payload):
-        data=json.dumps(payload,sort_keys=True,separators=(",",":")).encode()
-        signature=subprocess.check_output(["openssl","dgst","-sha256","-sign",str(self.key)],input=data)
-        return {"payload":base64.b64encode(data).decode(),"signature":base64.b64encode(signature).decode()}
     def test_verified_catalog_and_mismatch(self):
-        package=self.sign({"schema":4,"api_version":1,"version":"2.1.0","settings":DEFAULT})
-        digest,_=validate_release(package,self.modulus)
+        package=({"schema":4,"api_version":1,"version":"2.1.0","settings":DEFAULT})
+        digest,_=validate_release(package)
         item={"digest":digest,"component":"infrastructure","version":"2.1.0","summary":"Retention"}
-        catalog=self.sign({"schema":5,"api_version":1,"version":"2.1.0","entries":[item]})
+        catalog=({"schema":5,"api_version":1,"version":"2.1.0","entries":[item]})
         client=Mock()
         source=Mock();source.latest.return_value=("2.1.0",{})
         source.bundle.side_effect=lambda assets,name:catalog if name=="catalog.json" else package
-        store=ReleaseStore(client,"private",self.modulus,source)
+        store=ReleaseStore(client,"private",source)
         self.assertEqual(store.listed(digest)["infrastructure"],DEFAULT)
         client.put_object.assert_called_once()
         self.assertEqual(client.put_object.call_args.kwargs["Key"],"releases/"+digest+".json")
-        catalog["payload"]=base64.b64encode(b"tampered").decode()
+        catalog["entries"][0]["component"]="unknown"
         with self.assertRaises(ValueError):store.catalog()
     def test_infrastructure_change_and_rollback(self):
         desired={"log_retention_days":30,"api_rate":15,"api_burst":25}

@@ -70,7 +70,7 @@ def step(state, client, releases, names, now):
                     job.update(target_version=version["Version"],step="health-check")
                     return out
         published=client.publish_version(FunctionName=name,CodeSha256=sha,RevisionId=latest["RevisionId"],
-                                         Description="CloudDevServer2 signed "+proposal["version"])
+                                         Description="CloudDevServer2 verified "+proposal["version"])
         job.update(target_version=published["Version"],step="health-check")
         return out
     if stage=="health-check":

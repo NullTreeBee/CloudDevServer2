@@ -238,19 +238,12 @@ class BuildTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_real_rsa_signature_and_tamper_rejection(self):
-        # Generate a throwaway signing key; no persistent key or secret.
-        with tempfile.TemporaryDirectory() as d:
-            key=Path(d)/"key.pem";payload=Path(d)/"payload"
-            subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072","-out",str(key)],
-                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
-            modulus=subprocess.check_output(["openssl","rsa","-in",str(key),"-noout","-modulus"],text=True).strip().split("=")[1].lower()
-            data=json.dumps({"schema":1,"version":"2.0.1","api_version":1,"assets":{k:"test" for k in FILES}}).encode()
-            payload.write_bytes(data)
-            signature=subprocess.check_output(["openssl","dgst","-sha256","-sign",str(key),str(payload)])
-            bundle={"payload":base64.b64encode(data).decode(),"signature":base64.b64encode(signature).decode()}
-            digest,release=validate_release(bundle,modulus)
-            self.assertEqual(len(digest),64);self.assertEqual(release["version"],"2.0.1")
-            bad={**bundle,"payload":base64.b64encode(data+b" ").decode()}
-            with self.assertRaises(ValueError):validate_release(bad,modulus)
-            with self.assertRaises(ValueError):validate_release(bundle,"")
+    def test_canonical_digest_and_strict_package_schema(self):
+        release={"schema":1,"version":"2.0.1","api_version":1,"assets":{k:"test" for k in FILES}}
+        digest,package=validate_release(release)
+        self.assertEqual(len(digest),64);self.assertEqual(package,release)
+        self.assertEqual(validate_release(dict(reversed(list(release.items()))))[0],digest)
+        changed={**release,"assets":{k:"changed" for k in FILES}}
+        self.assertNotEqual(validate_release(changed)[0],digest)
+        with self.assertRaises(ValueError):validate_release({"payload":"old","signature":"old"})
+        with self.assertRaises(ValueError):validate_release({**release,"unexpected":True})

@@ -54,7 +54,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = event.get("rawPath")
     try:
-        data = {} if path == "/api/release" or method=="GET" else body_object(event)
+        data = {} if method=="GET" else body_object(event)
         recent = method != "GET" and not (path=="/api/jobs" and data.get("action") in ("start","stop","diagnose","discover-models","schedule-stop","cancel-scheduled-stop")) and path not in {"/api/cancel","/api/stop-now"}
         actor = actor_from_event(event, client_id, recent=recent, now=now.timestamp())
         state = store.read(default)
@@ -77,7 +77,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             if data.get("action") in {"pair-tailscale","configure-providers"}:
                 raise ValueError("Use the dedicated pairing endpoint")
             if data.get("action") in {"update-controller","update-backend","update-tool","update-infrastructure"}:
-                raise ValueError("Use signed release upload")
+                raise ValueError("Choose an immutable GitHub release")
             if data.get("action") == "rollback-controller":
                 proposed = {"digest":state.get("controller_history",["builtin"])[0]} if state.get("controller_history") else None
             elif data.get("action")=="discover-models":
@@ -113,18 +113,10 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             if updated != state:
                 store.write(state, updated)
             return error_response(202, {"job": job})
-        if path in {"/api/release","/api/catalog-release"}:
-            if releases is None:raise ValueError("Signed release support unavailable")
-            if path=="/api/catalog-release":
-                if set(data)!={"id","digest"}:raise ValueError("Invalid catalog request")
-                verified=releases.listed(data["digest"]);job_id=data["id"]
-            else:
-                raw=event.get("body") or ""
-                if not isinstance(raw,str) or len(raw)>260000 or event.get("isBase64Encoded"):
-                    raise ValueError("Release too large")
-                upload=json.loads(raw)
-                if set(upload)!={"id","bundle"}:raise ValueError("Invalid release request")
-                verified=releases.stage(upload["bundle"]);job_id=upload["id"]
+        if path == "/api/catalog-release":
+            if releases is None:raise ValueError("Release support unavailable")
+            if set(data)!={"id","digest"}:raise ValueError("Invalid catalog request")
+            verified=releases.listed(data["digest"]);job_id=data["id"]
             if "infrastructure" in verified:
                 action="update-infrastructure"
                 verified={"digest":verified["digest"],"version":verified["version"],"settings":verified["infrastructure"]}

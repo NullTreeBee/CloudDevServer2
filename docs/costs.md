@@ -21,14 +21,14 @@ prices and tax before deployment in the [AWS Pricing Calculator](https://calcula
 | EventBridge (1 rule) | One wake/minute | Negligible; no custom event bus or second polling rule |
 | HTTP API Gateway (routes, integrations, auth, stage) | ~25,000 HTTP requests | ~$0.03 |
 | DynamoDB (on demand + PITR) | Small state, bounded history, conditional read/write | ~$0.05–0.50 at modest usage; increases with item size and requests |
-| S3 (private signed release staging/cache) | Small selected release files and retained versions | ~$0.01–0.05 |
+| S3 (private verified release staging/cache) | Small selected release files and retained versions | ~$0.01–0.05 |
 | CloudWatch (5 log groups, 14-day retention) | Low-volume logs | ~$0–0.20 depending on shared allowances |
 | Cognito user pool, client, admin membership, domain | One active native user, authenticator MFA, no SMS | Usually $0 within applicable MAU allowance |
 | SSM Run Command, documents, Standard encrypted parameters | EC2, modest command and parameter usage | Usually $0; ordinary encryption operations may be metered |
 | SNS completion emails | Optional, low volume | ~$0 |
 | Total and Bedrock budgets | Monitoring alerts | $0 |
 | IAM, VPC, subnet, routing, Internet gateway, security group | No NAT, VPC endpoint or paid network attachment | $0 standing charge |
-| Release KMS signing key | Removed (publisher RSA key is external; install pins public key) | $0 for a fresh V2 |
+| Release KMS signing key | Not needed (immutable GitHub release checks) | $0 for a fresh V2 |
 
 Estimated total at 60 runtime hours: **$13–14/month** before tax and optional
 usage. Stopped the entire month with both disks retained: **$6–7**. Before

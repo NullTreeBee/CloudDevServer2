@@ -6,10 +6,10 @@ an explicit spending limit and authorization. It does not modify V1.
 
 ## One-time setup
 
-1. Download `clouddev2-bootstrap.json` from the project's reviewed immutable
-   GitHub Release to the phone's Files app. The source-generated preview in
-   `installer/` can install a sandbox, but intentionally has signed updates
-   disabled until a publisher key is pinned.
+1. Download [clouddev2-bootstrap.json](../installer/clouddev2-bootstrap.json)
+   from the reviewed main branch or a published immutable release to the
+   phone's Files app. No release preparation, terminal, GitHub CLI login in AWS,
+   OpenSSL or signing key is required for installation.
 2. Sign in to AWS in Safari, open CloudFormation and choose the desired region
    (the initial intended target is Europe (London), eu-west-2).
 3. Create stack → with new resources → Upload a template file → choose the JSON
@@ -19,8 +19,8 @@ an explicit spending limit and authorization. It does not modify V1.
    and cost-alert email. Leave AllowBedrock enabled if you want optional AWS
    model access (no inference is called just by installing). Turn it off if
    you only want external providers. Installation ID, Ubuntu 24.04 x64 AMI
-   are selected automatically. The published installer already pins the trusted
-   publisher public key; no AWS signing key or key parameter is needed.
+   are selected automatically. The installer already pins the trusted
+   GitHub repository identity; no signing key or key parameter is needed.
 5. Review all IAM capabilities, resource creation and estimated costs before
    submitting. This creates persistent billable EBS storage, a DynamoDB table,
    small private release staging bucket and other serverless services even before creating EC2.
@@ -84,7 +84,7 @@ when you no longer need it; the active data disk cannot be selected.
 If a runner fails, view its job/status and the separate V2 CloudWatch logs.
 Do not delete V1 resources or retry an ambiguous installation by hand. The
 built-in controller is always available at `/recovery` for rollback of a
-bad signed UI release or rollback of a prior backend Lambda version. The recovery API is separate from the updatable API alias. Full removal of the management stack and retained
+bad UI release or rollback of a prior backend Lambda version. The recovery API is separate from the updatable API alias. Full removal of the management stack and retained
 resources is deliberately a separate AWS console recovery action.
 
 ## Codex from a phone
@@ -169,38 +169,31 @@ on compute replacement. AWS Budgets are account-level alerts; external
 providers bill separately. Configure their own provider-side limits as well.
 No automatic cross-provider fallback is enabled.
 
-## Signed software and infrastructure releases
+## Software and infrastructure releases
 
-GitHub Releases is the distribution channel, not a runtime dependency. The
-publisher generates one RSA-3072/4096 signing identity and safeguards the
-private key outside the development workspace. The release builder embeds only
-the public key in the installation template and signs versioned package
-manifests. There is no dedicated KMS key or AWS publisher IAM policy.
+GitHub Releases is the optional distribution channel, not a runtime dependency.
+There is no custom signing key, GitHub release secret or AWS publisher IAM role.
+The installer pins the repository name and numeric ID.
 
-**One-time publisher preparation** (not required per installation):
+**Publish an update from your phone:**
 
-1. Enable release immutability in the repository's GitHub settings.
-2. Provision a publisher RSA private key in a trusted environment, not a
-   workspace or agent-writable checkout. For the optional manual Actions
-   workflow, save the PEM as the protected repository secret
-   `CLOUDDEV2_RELEASE_SIGNING_KEY`. Do not print or commit it. Restrict write
-   and workflow access to trusted publishers; protect main if available.
-3. Run **Prepare signed release** on main from the phone with the chosen
-   semantic version. It tests the source, generates the signed assets and
-   matching installer, then creates a *draft* GitHub Release with a fixed
-   tag. Review and publish it with immutability enabled. It does not deploy AWS.
-   If publication preparation fails after tag creation, review the tag and
-   draft before retrying; do not overwrite an existing version.
+1. Enable release immutability in the repository's GitHub settings (once).
+2. Run **Prepare release** on main in GitHub Actions with a new version (e.g.
+   `2.1.0`). It tests the source, builds the installer and packages and creates
+   a draft using GitHub's built-in Actions token. No AWS or personal credentials
+   are required. Review and publish it with immutability enabled.
+3. If preparation fails after tag creation, inspect the draft and tag before
+   retrying; never overwrite a published immutable version.
 
-A trusted publisher may also prepare assets without GitHub Actions:
+Alternatively, a publisher can prepare assets locally:
 
 ```sh
-python3 tools/publish-release.py --version 2.1.0 --key /secure/path/publisher.pem
+python3 tools/publish-release.py --version 2.1.0
 ```
 
-The first command is a dry run; the second creates the local signed catalogue,
-controller/API/runner packages and installer in `dist/github-release/`.
-Attach the produced JSON files to the reviewed immutable release `v2.1.0`.
+This creates the catalogue, component packages and installer in
+`dist/github-release/`. Attach the JSON files to the reviewed immutable
+release `v2.1.0`.
 No AWS APIs are used. Use `--manifest release.json` for custom component
 entries; for example:
 
@@ -216,7 +209,7 @@ entries; for example:
 For OpenCode, VS Code or Codex, use component `opencode`, `code-server` or
 `codex` with `tool_version` and verified lowercase SHA-256 of the exact upstream
 Linux x64 archive (Codex: `codex-package-x86_64-unknown-linux-musl.tar.gz`
-from the exact `rust-vVERSION` release). Do not sign a hash you have not verified.
+from the exact `rust-vVERSION` release). Do not publish a hash you have not verified.
 
 **Phone updates:** for a private repository, create a fine-grained, expiring token
 scoped to the release repository with **Contents: Read-only**. Save it under
@@ -228,28 +221,32 @@ every permission you selected. For a public release repository no token is neede
 
 Use **Maintenance → Check for updates → Review update → Approve plan**. The
 controller downloads the latest immutable stable release catalogue from the
-installer-pinned repository, rejects mismatched tag, checksum or publisher
-signature, and stages only the selected signed bundle. The staged package is
-verified again before activation and retained for rollback. Manual signed file
-import works without GitHub. Already installed applications do not contact
-GitHub when opened. Removing GitHub access or losing connectivity does not
-stop the controller or EC2 controls.
+installer-pinned repository, checks the tag, GitHub asset SHA-256 and
+catalogue metadata, and stages only the selected component. The worker checks
+the approved digest again before activation; cached packages are retained for
+rollback. Arbitrary local package uploads are not accepted. Normal controller
+and EC2 operations, including rollback of staged packages, need no GitHub access.
 
-Existing preview installations need a separately reviewed stack update using
-the published installer. The old AWS KMS resource was deliberately retained,
-so removal from the template does not automatically delete it or stop its
-billing; inspect existing signed releases and recoverability before scheduling
-old key deletion. Old releases signed with a different key cannot be reused
-without a verified transition. Do not modify a deployed stack or old key
-without explicit review. Publisher key rotation also needs a reviewed installer
-update; the application never accepts a new trust key from an ordinary package.
+**Trust boundary:** this relies on GitHub HTTPS metadata, immutable release
+assets, the pinned repository identity and management-plane IAM, not an
+independently managed publisher signature. Keep repository administration and
+release publication limited to trusted people; review changes and releases.
+No additional release key, credentials or AWS resources are needed.
+
+Existing installations using the old signed-package format need a reviewed
+transition: first roll back an active custom controller to the built-in UI,
+finish all update jobs and back up the workspace. Then replace the V2 stack
+template once and use new-format releases. Old signed-package files cannot
+be reactivated by the new format. Use the built-in recovery view if needed.
+Retained legacy KMS keys may still incur charges; review dependencies before
+scheduling deletion. A fresh installation needs none of this migration.
 
 The one-minute lifecycle worker wakes the separate updater only for active
 update jobs (including expiry of old review plans). The backend updater
 publishes versioned API/runner candidates, performs health
 checks and switches aliases; recovery provides rollback. Workspace tool
 updates verify the upstream archive hash, restart the tool and attempt
-rollback on failure. Compute rebuild installs bundled OpenCode/VS Code versions; Codex preserves the verified selection in the persistent home. New Codex versions are selected atomically for new CLI sessions; the current running CLI/daemon may need to exit or restart to use them. A prior signed Codex release can reselect its retained package.
+rollback on failure. Compute rebuild installs bundled OpenCode/VS Code versions; Codex preserves the verified selection in the persistent home. New Codex versions are selected atomically for new CLI sessions; the current running CLI/daemon may need to exit or restart to use them. A prior verified Codex release can reselect its retained package.
 
 Infrastructure packages currently manage log retention and default API
 rate/burst on fixed existing resources. They check for drift before changes
@@ -271,7 +268,7 @@ prevents arbitrary account-wide changes by controller or coding agents.
   Tailscale private links. Check both web tools and SSH from the phone.
 - Confirm budgets, Gemini and Bedrock model discovery, real streaming tool calls, credential isolation, rate limiting and UTC runtime/session stop.
 - Test snapshot, compute destroy, reinstall, restore, original-volume retention.
-- Test signed-release import for each component, rejection of tampered packages, candidate health and rollback from the recovery API; test actual upstream tool archives.
+- Test immutable release download for each component, rejection of tampered packages, candidate health and rollback from the recovery API; test actual upstream tool archives.
 - Test the private Hub, Codex sandbox and device login, GitHub device flow, parallel worktrees, review and approvals, HTTP/WebSocket previews, SNS and idle recheck.
 - Test private file operations, storage diagnostics and confirmed deletion of disposable retained resources.
 - Test restart during each operation, expired plan, duplicate requests and

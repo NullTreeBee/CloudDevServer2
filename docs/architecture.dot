@@ -40,7 +40,7 @@ Log / API controls"];
     gateway [label="Local AI gateway\nModel allowlist + rate controls"];
     tools -> gateway;
   }
-  publisher [label="Immutable GitHub Releases\nPublisher signs once; public key pinned",fillcolor="#ffffff"];
+  publisher [label="Immutable GitHub Releases\nPinned repository + asset SHA-256",fillcolor="#ffffff"];
   publisher -> api [label="On-demand verified downloads"];
   api -> private [label="Stage selected package"];
   models [label="Bedrock · Gemini · OpenAI\nAnthropic · OpenRouter · Mistral · DeepSeek",fillcolor="#ffffff"];

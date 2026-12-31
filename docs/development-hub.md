@@ -19,8 +19,8 @@ new generated CloudFormation JSON to **Update stack → Replace current template
 for the **V2 stack only**, review the change set and capabilities, and verify
 UPDATE_COMPLETE. Do not update V1. This adds fixed SSM documents, a scoped SNS
 topic and read-only public price-list permission to the runner; bundled API and
-runner code gets new immutable Lambda versions. If you had installed a signed
-controller version, use the built-in `/recovery` view to access the current UI.
+runner code gets new immutable Lambda versions. If transitioning from the old signed-package format, follow the migration steps
+in the installation guide first; use the built-in `/recovery` view if needed.
 Start the workspace and use **Workspace → Review hub install / update**.
 Review the plan, approve, then wait for the private connection link.
 
@@ -28,7 +28,7 @@ The install/update operation writes versioned root-owned source and checks
 localhost health. If restart fails, it restores the previous Files/hub service
 configuration. It refuses to update an active hub with known outstanding agents,
 preview assignments or Git operations; clear them first. New hub source is
-currently distributed in the versioned stack document, not the signed
+currently distributed in the versioned stack document, not the
 controller-only package. Installing the already-deployed bundle is available
 from the controller; changing the bundle or adding IAM/resources requires a
 reviewed stack update. No automatic deployment occurs merely by pushing code.

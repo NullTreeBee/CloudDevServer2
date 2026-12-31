@@ -105,7 +105,7 @@ def new_request(state, action, job_id, actor, proposed, now):
         if not isinstance(proposed,dict) or set(proposed)!=fields:
             raise ValueError("Invalid infrastructure change")
         if action=="update-infrastructure" and not re.fullmatch(r"[0-9a-f]{64}",str(proposed["digest"])):
-            raise ValueError("Use a verified signed release")
+            raise ValueError("Use a verified immutable release")
         validate_infrastructure(proposed["settings"])
         if action=="rollback-infrastructure" and proposed["settings"] not in state.get("infra_history",[]):
             raise ValueError("No previous infrastructure configuration")

@@ -51,13 +51,13 @@ def switch(link,target):
     pending.symlink_to(target)
     os.replace(pending,link)
 
-def update(bucket,region,release_modulus,digest):
+def update(bucket,region,digest):
     if os.geteuid()!=0 or not re.fullmatch(r"[0-9a-f]{64}",digest):
         raise ValueError("Invalid update identity")
     import boto3
     with (BASE/"update.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        package=ReleaseStore(boto3.client("s3",region_name=region),bucket,release_modulus).load(digest)
+        package=ReleaseStore(boto3.client("s3",region_name=region),bucket).load(digest)
         if package["schema"]!=3:
             raise ValueError("Not a workspace tool release")
         tool,version=package["component"],package["tool_version"]
@@ -65,7 +65,7 @@ def update(bucket,region,release_modulus,digest):
             raise ValueError("Tool disabled in feature policy")
         if tool=="codex":
             # The complete package and its versioned selection live in dev's
-            # persistent home. The signed digest is checked by the dev installer.
+            # persistent home. The approved digest is checked by the dev installer.
             if not os.path.ismount("/srv/dev"):raise ValueError("Workspace not mounted")
             result=run_dev("python3","-I","-c",CODEX_SOURCE,version,package["sha256"],timeout=530)
             if result.stdout.decode().strip()!="codex "+version:raise ValueError("Codex update not verified")
@@ -82,7 +82,7 @@ def update(bucket,region,release_modulus,digest):
             if healthy(unit,port):
                 print(tool+" "+version)
                 return
-            raise ValueError("Active candidate is unhealthy; use signed prior version")
+            raise ValueError("Active candidate is unhealthy; use verified prior version")
         # Root only writes trusted paths under BASE. Archive extraction and
         # all candidate execution are done as dev, never as root.
         directory=target.parents[len(Path(relative.format(v=version)).parts)-1]
@@ -127,5 +127,5 @@ if __name__=="__main__":
     try:
         update(*sys.argv[1:])
     except Exception:
-        print("Tool update failed; check signed artifact, service health and disk space",file=sys.stderr)
+        print("Tool update failed; check verified artifact, service health and disk space",file=sys.stderr)
         sys.exit(1)

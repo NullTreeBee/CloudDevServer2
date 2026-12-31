@@ -12,38 +12,26 @@ from datetime import timedelta
 from unittest.mock import Mock
 import urllib.request
 
-from clouddev.releases import GitHubReleaseSource, GitHubRedirect, ReleaseStore, rsa_modulus, validate_release
+from clouddev.releases import GitHubReleaseSource, GitHubRedirect, ReleaseStore, DEFAULT_REPOSITORY_ID, canonical, validate_release
 from clouddev.aws_entry import should_wake_updater
 from clouddev.api import route
 from clouddev.state import new_request, approve
 from test_management import NOW, ID, event, state, Memory
 
 ROOT=Path(__file__).resolve().parents[1]
-MODULUS=""
 
 
 class Source(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.dir=tempfile.TemporaryDirectory()
-        cls.key=Path(cls.dir.name)/"publisher.pem"
-        subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072","-out",str(cls.key)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        cls.modulus=rsa_modulus(subprocess.check_output(["openssl","pkey","-in",str(cls.key),"-pubout","-outform","DER"]))
-        cls.repo="NullTreeBee/CloudDevServer2"
+    repo="NullTreeBee/CloudDevServer2"
 
-    @classmethod
-    def tearDownClass(cls):cls.dir.cleanup()
-
-    def sign(self,package):
-        data=json.dumps(package,sort_keys=True,separators=(",",":")).encode()
-        sig=subprocess.check_output(["openssl","dgst","-sha256","-sign",str(self.key)],input=data)
-        return {"payload":base64.b64encode(data).decode(),"signature":base64.b64encode(sig).decode()}
+    def details(self):
+        return {"full_name":self.repo,"id":DEFAULT_REPOSITORY_ID}
 
     def fixture(self):
-        package=self.sign({"schema":3,"api_version":1,"version":"2.1.0","component":"codex","tool_version":"1.2.3","sha256":"a"*64})
-        digest,_=validate_release(package,self.modulus)
-        catalogue=self.sign({"schema":5,"api_version":1,"version":"2.1.0","entries":[{"digest":digest,"component":"codex","version":"2.1.0","summary":"Update"}]})
-        blobs={1:json.dumps(catalogue).encode(),2:json.dumps(package).encode()}
+        package=({"schema":3,"api_version":1,"version":"2.1.0","component":"codex","tool_version":"1.2.3","sha256":"a"*64})
+        digest,_=validate_release(package)
+        catalogue=({"schema":5,"api_version":1,"version":"2.1.0","entries":[{"digest":digest,"component":"codex","version":"2.1.0","summary":"Update"}]})
+        blobs={1:canonical(catalogue),2:canonical(package)}
         meta={"immutable":True,"draft":False,"prerelease":False,"tag_name":"v2.1.0","assets":[
             {"name":name,"id":aid,"size":len(blobs[aid]),"digest":"sha256:"+hashlib.sha256(blobs[aid]).hexdigest()}
                 for name,aid in [("catalog.json",1),(digest+".json",2)]]}
@@ -55,10 +43,11 @@ class Source(unittest.TestCase):
         def open_(req,timeout):
             self.assertTrue(req.full_url.startswith("https://api.github.com/repos/"+self.repo))
             self.assertEqual(req.get_header("Authorization"),"Bearer test-token")
+            if req.full_url.endswith(self.repo):return io.BytesIO(json.dumps(self.details()).encode())
             return io.BytesIO(json.dumps(meta).encode() if req.full_url.endswith("/latest") else blobs[int(req.full_url.split("/")[-1])])
         opener.open.side_effect=open_
         source=GitHubReleaseSource(self.repo,lambda:"test-token",opener)
-        s3=Mock();store=ReleaseStore(s3,"stage",self.modulus,source)
+        s3=Mock();store=ReleaseStore(s3,"stage",source)
         self.assertEqual(store.catalog()[0]["digest"],digest)
         s3.put_object.assert_not_called()
         self.assertEqual(store.listed(digest)["tool"],"codex")
@@ -68,8 +57,8 @@ class Source(unittest.TestCase):
     def test_mutable_release_and_tampered_asset_are_rejected(self):
         digest,blobs,meta=self.fixture()
         source=GitHubReleaseSource(self.repo)
-        source.request=Mock(side_effect=lambda path,*a,**k:json.dumps(meta).encode() if path.endswith("/latest") else blobs[int(path.split("/")[-1])])
-        store=ReleaseStore(Mock(),"stage",self.modulus,source)
+        source.request=Mock(side_effect=lambda path,*a,**k:json.dumps(self.details()).encode() if not path else json.dumps(meta).encode() if path.endswith("/latest") else blobs[int(path.split("/")[-1])])
+        store=ReleaseStore(Mock(),"stage",source)
         meta["immutable"]=False
         with self.assertRaisesRegex(ValueError,"immutable"):store.catalog()
         meta["immutable"]=True
@@ -77,15 +66,29 @@ class Source(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"content changed"):store.listed(digest)
         store.client.put_object.assert_not_called()
 
-    def test_catalog_tag_mismatch_and_missing_key_fail_closed(self):
+    def test_catalog_tag_mismatch_and_wrong_repository_fail_closed(self):
         _,blobs,meta=self.fixture()
         source=GitHubReleaseSource(self.repo)
         meta["tag_name"]="v2.2.0"
-        source.request=Mock(side_effect=lambda path,*a,**k:json.dumps(meta).encode() if path.endswith("/latest") else blobs[int(path.split("/")[-1])])
-        with self.assertRaisesRegex(ValueError,"tag"):ReleaseStore(Mock(),"stage",self.modulus,source).catalog()
-        source.request.reset_mock()
-        with self.assertRaisesRegex(ValueError,"Publisher key"):ReleaseStore(Mock(),"stage","disabled",source).catalog()
-        source.request.assert_not_called()
+        source.request=Mock(side_effect=lambda path,*a,**k:json.dumps(self.details()).encode() if not path else json.dumps(meta).encode() if path.endswith("/latest") else blobs[int(path.split("/")[-1])])
+        with self.assertRaisesRegex(ValueError,"tag"):ReleaseStore(Mock(),"stage",source).catalog()
+        source.repository_id=DEFAULT_REPOSITORY_ID+1
+        with self.assertRaisesRegex(ValueError,"release repository"):ReleaseStore(Mock(),"stage",source).catalog()
+
+    def test_cached_bytes_verified_again_and_no_upload_endpoint(self):
+        digest,blobs,meta=self.fixture()
+        s3=Mock()
+        s3.get_object.return_value={"Body":io.BytesIO(blobs[2])}
+        store=ReleaseStore(s3,"stage")
+        self.assertEqual(store.load(digest)["component"],"codex")
+        s3.get_object.return_value={"Body":io.BytesIO(blobs[2]+b" ")}
+        with self.assertRaisesRegex(ValueError,"content changed"):store.load(digest)
+        # Even an authenticated recent administrator cannot stage arbitrary bytes.
+        release=Mock()
+        result=route(event("/api/release",{"id":ID,"bundle":{"arbitrary":"code"}}),Memory(),state(),"test",NOW,"eu-west-2",releases=release)
+        self.assertEqual(result["statusCode"],404)
+        self.assertEqual(release.mock_calls,[])
+        self.assertFalse(hasattr(store,"stage"))
 
     def test_redirect_does_not_forward_github_token(self):
         req=urllib.request.Request("https://api.github.com/repos/"+self.repo+"/releases/assets/1",headers={"Authorization":"Bearer secret","Accept":"application/octet-stream"})
@@ -116,18 +119,26 @@ class Source(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             output=Path(d)
             manifest={"version":"2.1.0","releases":[{"component":"controller","summary":"UI"},{"component":"api","summary":"API"},{"component":"runner","summary":"Worker"}]}
-            entries=publisher.build_release(manifest,self.key,output,self.repo)
+            entries=publisher.build_release(manifest,output,self.repo)
             self.assertEqual(len(entries),3)
             template=json.loads((output/"clouddev2-bootstrap.json").read_text())
             resources=template["Resources"]
             self.assertEqual(set(template["Parameters"]),{"AdminEmail","AllowBedrock"})
             self.assertNotIn("ReleaseKey",resources)
             self.assertNotIn("PublisherPolicy",resources)
-            self.assertEqual(resources["ApiFunction"]["Properties"]["Environment"]["Variables"]["RELEASE_MODULUS"],self.modulus)
-            self.assertEqual(resources["RunnerFunction"]["Properties"]["Environment"]["Variables"]["RELEASE_MODULUS"],self.modulus)
+            api_env=resources["ApiFunction"]["Properties"]["Environment"]["Variables"]
+            self.assertEqual(api_env["RELEASE_REPO"],self.repo)
+            self.assertEqual(api_env["RELEASE_REPO_ID"],str(DEFAULT_REPOSITORY_ID))
+            self.assertNotIn("RELEASE_MODULUS",api_env)
+            for name in ("RunnerFunction","UpdaterFunction","StaticFunction"):
+                self.assertNotIn("RELEASE_REPO",resources[name]["Properties"]["Environment"]["Variables"])
+            routes=[r["Properties"]["RouteKey"] for r in resources.values() if r["Type"]=="AWS::ApiGatewayV2::Route"]
+            self.assertNotIn("POST /api/release",routes)
+            self.assertNotIn("POST /api/recovery/release",routes)
             for entry in entries:
                 bundle=json.loads((output/(entry["digest"]+".json")).read_text())
-                self.assertEqual(validate_release(bundle,self.modulus)[0],entry["digest"])
+                self.assertEqual(validate_release(bundle)[0],entry["digest"])
+                self.assertEqual(hashlib.sha256((output/(entry["digest"]+".json")).read_bytes()).hexdigest(),entry["digest"])
             self.assertNotIn("PRIVATE KEY",(output/"clouddev2-bootstrap.json").read_text())
 
 class Dispatch(unittest.TestCase):

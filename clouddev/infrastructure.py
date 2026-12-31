@@ -1,4 +1,4 @@
-"""Approved or signed changes to existing infrastructure controls; no CloudFormation/IAM escalation.
+"""Approved or verified release changes to existing infrastructure controls; no CloudFormation/IAM escalation.
 
 The immutable updater snapshots and verifies actual settings before mutation.
 Only these fixed existing resources are addressable, and failures trigger a

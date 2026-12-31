@@ -432,7 +432,7 @@ class Workspace:
                 return None,command_id
             return invocation["Status"]=="Success",command_id
         result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["TOOL_DOCUMENT"],
-            Parameters={"Digest":[digest]},TimeoutSeconds=600,Comment="CloudDevServer2 signed tool update")
+            Parameters={"Digest":[digest]},TimeoutSeconds=600,Comment="CloudDevServer2 verified tool update")
         return None,result["Command"]["CommandId"]
 
     def health(self, instance_id, command_id=None):

@@ -71,14 +71,9 @@ def lambda_fn(name, code, role_name, env, timeout=30, concurrency=None):
     return resource("AWS::Lambda::Function", props)
 
 
-def template(public_modulus="",release_repo="NullTreeBee/CloudDevServer2"):
-    if public_modulus:
-        from clouddev.releases import publisher_modulus
-        publisher_modulus(public_modulus)
-    import re
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",release_repo):
-        raise ValueError("Invalid release repository")
-    pinned_modulus=public_modulus or "disabled"
+def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=1518455212):
+    from clouddev.releases import GitHubReleaseSource
+    GitHubReleaseSource(release_repo,repository_id=release_repo_id)
     r = {}
     parameters = {
         "AdminEmail": {"Type": "String", "AllowedPattern": "[^\\s@]+@[^\\s@]+\\.[^\\s@]+", "Description": "Cognito invitation and cost alerts"},
@@ -217,11 +212,11 @@ def template(public_modulus="",release_repo="NullTreeBee/CloudDevServer2"):
     r["AgentNotifications"]=resource("AWS::SNS::Topic",{"Subscription":[{"Protocol":"email","Endpoint":ref("AdminEmail")}]})
     tool_source=base64.b64encode((feature_source+"\n"+(ROOT/"clouddev"/"releases.py").read_text()+"\nCODEX_SOURCE="+repr(codex_source)+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
     r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
-        "Content":{"schemaVersion":"2.2","description":"Install one verified, signed workspace tool release",
+        "Content":{"schemaVersion":"2.2","description":"Install one verified workspace tool release",
             "parameters":{"Digest":{"type":"String","allowedPattern":"[0-9a-f]{64}","interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"toolUpdate","inputs":{"timeoutSeconds":"600","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_Digest\"; tmp=$(mktemp /run/clouddev2-tool-update.XXXXXX.py); printf %s '"+tool_source+"' | base64 -d > \"$tmp\"; "
-                    "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' '"+pinned_modulus+"' \"$SSM_Digest\"")]}}]}})
+                    "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' \"$SSM_Digest\"")]}}]}})
     diagnostics_source=base64.b64encode((activity_source+"\n"+(ROOT/"cloud-init"/"diagnostics.py").read_text()).encode()).decode()
     r["DiagnosticsDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Read only non-secret service and storage health",
@@ -260,7 +255,7 @@ def template(public_modulus="",release_repo="NullTreeBee/CloudDevServer2"):
     r["StaticRole"] = role("lambda.amazonaws.com", [logs("static"),
         policy("s3:GetObject",[sub("${Releases.Arn}/current.json"),sub("${Releases.Arn}/releases/*")])])
     env = {"INSTALLATION": ref("InstallationId"), "TABLE": ref("State"), "VOLUME": ref("WorkspaceDisk"),
-           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":pinned_modulus}
+           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases")}
     worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
                   "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURE_DOCUMENT":ref("FeatureDocument"),"STANDARD_CREDITS":"true","IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId"),"UPDATER_FUNCTION":sub("clouddev2-${InstallationId}-updater")}
@@ -313,13 +308,13 @@ def template(public_modulus="",release_repo="NullTreeBee/CloudDevServer2"):
         policy(["apigateway:GET","apigateway:PATCH"],sub("arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/stages/$default"))])
     r["RecoveryRole"]=role("lambda.amazonaws.com",[logs("recovery")]+r["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1:])
     r["ApiFunction"] = lambda_fn("api", bundle(["config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
-        "ApiRole", {**env, "CLIENT_ID": ref("Client"),"RELEASE_REPO":release_repo})
+        "ApiRole", {**env, "CLIENT_ID": ref("Client"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
     r["RunnerFunction"] = lambda_fn("runner", bundle(["config","providers","infrastructure","features","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
         {"BOOTSTRAP_FILES": bootstrap}), "RunnerRole", worker_env, timeout=55, concurrency=1)
     r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets}),
-        "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases"),"RELEASE_MODULUS":pinned_modulus})
+        "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases")})
     r["RecoveryFunction"]=lambda_fn("recovery",bundle(["config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
-        "RecoveryRole",{**env,"CLIENT_ID":ref("Client"),"RELEASE_REPO":release_repo})
+        "RecoveryRole",{**env,"CLIENT_ID":ref("Client"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
     r["UpdaterFunction"]=lambda_fn("updater",bundle(["config","providers","infrastructure","features","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
         "UpdaterRole",{**env,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-"),"HTTP_API":ref("HttpApi")},timeout=55,concurrency=1)
     for name in ("Api","Runner"):
@@ -339,6 +334,7 @@ def template(public_modulus="",release_repo="NullTreeBee/CloudDevServer2"):
         r["StaticRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":"GET "+path,"Target":sub("integrations/${StaticIntegration}")})
     for idx,(method,path) in enumerate((("GET","status"),("GET","usage"),("GET","catalog"),("POST","catalog-release"),("POST","jobs"),("POST","approve"),("POST","cancel"),("POST","pair"),("POST","providers"),("POST","release"),("POST","stop-now"),("POST","release-source"))):
+        if path=="release":continue  # Retired unrestricted upload route; preserve logical IDs.
         r["ApiRoute"+str(idx)] = resource("AWS::ApiGatewayV2::Route", {"ApiId":ref("HttpApi"),
             "RouteKey":method+" /api/"+path,"Target":sub("integrations/${ApiIntegration}"),
             "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})
@@ -365,15 +361,11 @@ def main():
     import argparse,subprocess,sys
     sys.path.insert(0,str(ROOT))
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--public-key",type=Path,help="Publisher RSA public PEM; required for signed updates")
     parser.add_argument("--release-repo",default="NullTreeBee/CloudDevServer2")
+    parser.add_argument("--release-repo-id",type=int,default=1518455212)
     args=parser.parse_args()
-    modulus=""
-    if args.public_key:
-        from clouddev.releases import rsa_modulus
-        modulus=rsa_modulus(subprocess.check_output(["openssl","pkey","-pubin","-in",str(args.public_key),"-outform","DER"]))
     DIST.mkdir(exist_ok=True)
-    data=json.dumps(template(modulus,args.release_repo),sort_keys=True,separators=(",",":")).encode()
+    data=json.dumps(template(args.release_repo,args.release_repo_id),sort_keys=True,separators=(",",":")).encode()
     path=DIST/"clouddev2-bootstrap.json";path.write_bytes(data)
     print(f"{path}: {len(data):,} bytes")
     if len(data)>51200:

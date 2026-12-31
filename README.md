@@ -26,7 +26,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   a new encrypted volume, plus explicit, reviewed deletion of retained disks
   and backups to manage storage costs.
 - Phone-first Codex setup and retry, private device-code login, persistent tmux
-  command shortcuts, signed Codex updates and opt-in experimental upstream
+  command shortcuts, verified Codex updates and opt-in experimental upstream
   remote-control pairing instructions. Native Linux-to-iPhone ChatGPT-app pairing has not
   been established; the private browser Hub provides a separate Codex client.
 - Estimated session countdown, optional earlier scheduled shutdown with cancel,
@@ -44,11 +44,11 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
 - Phone-based provider setup for Bedrock, Gemini, OpenAI, Anthropic, OpenRouter,
   Mistral and DeepSeek; model discovery, default model, protected credentials,
   configurable simultaneous requests, RPM and conservative TPM.
-- On-demand immutable GitHub Release discovery, signed packages with a publisher
-  public key pinned by the released installer, and a small private S3 cache.
-  No per-installation signing key. Signed infrastructure releases or approved Settings changes can adjust log
-  retention/API throttling with rollback.
-- Signed imports for the controller shell, management API, lifecycle worker,
+- On-demand immutable GitHub Release discovery from the installer-pinned
+  repository, SHA-256 verification and a small private S3 cache. No custom
+  signing key or release secret. Reviewed infrastructure releases or Settings
+  changes can adjust log retention/API throttling with rollback.
+- Verified updates for the controller shell, management API, lifecycle worker,
   OpenCode and VS Code. Backend code is published to a candidate Lambda
   version and smoke checked before switching its live alias. Prior versions
   support rollback from a separate built-in recovery API; workspace tool
@@ -62,7 +62,7 @@ Read [the installation and acceptance guide](docs/install.md) before introducing
 new AWS resources. Download the generated
 [CloudFormation installer](installer/clouddev2-bootstrap.json) to Files, upload
 it in the AWS CloudFormation console and review the parameters and permissions.
-The checked-in preview installer does not require GitHub credentials or GitHub Actions, but signed updates require a published installer with a pinned verification key. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
+The checked-in installer is ready to use: no release workflow, GitHub CLI login in AWS, or signing key is required to install. Private GitHub releases require an optional read-only repository token only when you want to fetch updates. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
 and Tailscale policy approval are still required.
 
 See [Development Hub setup and workflows](docs/development-hub.md) for phone-first operation, existing V2 upgrades, preview restrictions and acceptance requirements.
@@ -94,18 +94,19 @@ so this test has not passed yet.
 
 See [architecture and roadmap](docs/architecture.md) for current boundaries,
 remaining work and acceptance gates. Routine authorised infrastructure settings
-and signed backend code updates are controller-managed. Changes to IAM
+and verified backend code updates are controller-managed. Changes to IAM
 privileges, region, networking topology, the immutable updater/recovery plane
 and new resource types still require a separately authorized AWS stack update.
 Managed AI request concurrency is not OpenCode agent-task concurrency; direct
 provider logins bypass the gateway. A compatible model must be selected, and
 external provider billing is separate. The Hub is a separate private browser client, not native ChatGPT-app remote control. The browser file manager covers common
 workspace operations, not full SFTP feature parity. Codex sign-in/session files live on the encrypted workspace disk and may be included in its encrypted snapshots. A scheduled stop powers off running tasks; it cannot extend a hard runtime limit.
-Signed packages must come from a trusted publisher. A manual GitHub release
-workflow can prepare a signed draft release; publishing remains a separate
-review step. Released installers have the publisher verification key pinned.
-The checked-in preview installer intentionally has updates disabled until a
-reviewed released installer is used.
+Updates trust the pinned repository and GitHub immutable release metadata.
+Run the **Prepare release** workflow to create a draft for review and publication;
+no signing secrets or AWS credentials are needed. GitHub SHA-256 asset
+digests and approved content-addressed cache entries are verified before
+activation. This is not independent publisher-signature verification: protect
+repository write access and review releases before publishing.
 
 The new installation uses a distinct V2 resource namespace. Do not reuse V1's
 identity, role, state, tag or disk. No deployment workflows run automatically.

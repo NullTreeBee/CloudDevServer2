@@ -187,7 +187,7 @@ function renderSettingsDirectory(){
   const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.config.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
   const retained=state.retained_storage_gb,actual=lastUsage?.costs?.total?.actual;
   const retainedKnown=Number.isInteger(retained)&&JSON.stringify(state.retained_storage_ids||[])===JSON.stringify([...(state.retained_volumes||[])].sort());
-  $("cost-breakdown").replaceChildren(kv("Release signing","No per-installation signing key; signed GitHub releases"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv("AWS reported spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · budget data may lag":"Not yet available"),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
+  $("cost-breakdown").replaceChildren(kv("Software updates","Immutable GitHub releases; no separate signing key"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv("AWS reported spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · budget data may lag":"Not yet available"),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
 }
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status));
@@ -362,7 +362,7 @@ async function checkCatalog(){
   $("catalog-status").textContent="Checking immutable GitHub Releases…";
   try{
     const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();
-    $("catalog-status").textContent=result.entries.length?"Signed releases":"No signed releases published yet.";
+    $("catalog-status").textContent=result.entries.length?"Immutable releases":"No immutable releases published yet.";
     for(const item of result.entries){
       const row=element("div","","job");row.append(element("h3",item.component+" · "+item.version),element("p",item.summary));
       const b=element("button","Review update","primary");b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});row.append(b);list.append(row);
@@ -397,10 +397,9 @@ async function refresh() {
   catch(e){if(token){$("connection").textContent="Offline";if(!state)login(e.message);else notice(e.message);}}
   finally{updating=false;}
 }
-async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","release","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval"))document.querySelector('[data-page="overview"]').click();}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
+async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval"))document.querySelector('[data-page="overview"]').click();}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
 document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.dataset.action));
-$("release-form").onsubmit=async e=>{e.preventDefault();const file=$("release-file").files[0];if(!file||file.size>250000){notice("Choose a signed release under 250 KB.");return;}try{const bundle=JSON.parse(await file.text());await mutate("release",{id:crypto.randomUUID(),bundle});}catch(e){notice("Invalid release file.");}};
 for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"rollback-backend",component});}
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
 $("stop-now").onclick=()=>mutate("stop-now",{});

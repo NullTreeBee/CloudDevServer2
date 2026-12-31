@@ -1,4 +1,4 @@
-name: Prepare signed release
+name: Prepare release
 on:
   workflow_dispatch:
     inputs:
@@ -20,21 +20,15 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -q
           node tests/settings-contract.cjs
-      - name: Build signed release assets
+      - name: Build release assets
         env:
-          SIGNING_KEY: ${{ secrets.CLOUDDEV2_RELEASE_SIGNING_KEY }}
           VERSION: ${{ inputs.version }}
           REPOSITORY: ${{ github.repository }}
+          REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test -n "$SIGNING_KEY"
-          umask 077
-          key="$(mktemp "$RUNNER_TEMP/clouddev2-signing.XXXXXX")"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$SIGNING_KEY" > "$key"
-          unset SIGNING_KEY
-          python3 tools/publish-release.py --version "$VERSION" --key "$key" --repository "$REPOSITORY" --output dist/github-release
+          python3 tools/publish-release.py --version "$VERSION" --repository "$REPOSITORY" --repository-id "$REPOSITORY_ID" --output dist/github-release
       - name: Create reviewable draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

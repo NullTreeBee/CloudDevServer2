@@ -143,44 +143,35 @@ class RetentionTests(unittest.TestCase):
         ec2.delete_volume.assert_called_once_with(VolumeId="vol-b")
 
 
-class SignedReleaseTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.temp=tempfile.TemporaryDirectory()
-        cls.key=Path(cls.temp.name)/"key"
-        subprocess.run(["openssl","genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:3072","-out",str(cls.key)],
-                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        cls.modulus=subprocess.check_output(["openssl","rsa","-in",str(cls.key),"-noout","-modulus"],text=True).strip().split("=")[1].lower()
-    @classmethod
-    def tearDownClass(cls):cls.temp.cleanup()
-    def sign(self,data):
-        value=json.dumps(data).encode()
-        signature=subprocess.check_output(["openssl","dgst","-sha256","-sign",str(self.key)],input=value)
-        return {"payload":base64.b64encode(value).decode(),"signature":base64.b64encode(signature).decode()}
-    def test_component_allowlist_and_code_signature(self):
+class ReleasePackageTests(unittest.TestCase):
+    def test_component_allowlist_and_code_format(self):
         payload={"schema":2,"version":"2.1.0","api_version":1,"component":"runner","code":"UEsDBHRlc3Q="}
-        digest,package=validate_release(self.sign(payload),self.modulus)
+        digest,package=validate_release(payload)
         self.assertEqual(package,payload);self.assertEqual(len(digest),64)
         for component in ("updater","recovery","iam"):
-            with self.assertRaises(ValueError):validate_release(self.sign({**payload,"component":component}),self.modulus)
+            with self.assertRaises(ValueError):validate_release({**payload,"component":component})
     def test_tool_version_and_hash_are_strict(self):
         payload={"schema":3,"version":"2.1.0","api_version":1,"component":"opencode","tool_version":"2.6.7","sha256":"a"*64}
-        digest,package=validate_release(self.sign(payload),self.modulus)
+        digest,package=validate_release(payload)
         self.assertEqual(package,payload)
         for key,value in (("component","ssh"),("tool_version","1;rm -rf /"),("sha256","bad")):
-            with self.assertRaises(ValueError):validate_release(self.sign({**payload,key:value}),self.modulus)
+            with self.assertRaises(ValueError):validate_release({**payload,key:value})
     def test_backend_cannot_be_activated_as_static_shell(self):
-        client=Mock();releases=ReleaseStore(client,"bucket",self.modulus)
+        client=Mock();releases=ReleaseStore(client,"bucket")
         releases.load=Mock(return_value={"schema":2})
         with self.assertRaises(ValueError):releases.activate("a"*64)
         client.put_object.assert_not_called()
     def test_generated_backend_package_imports(self):
-        output=Path(self.temp.name)/"signed.json"
-        subprocess.run(["python3",str(ROOT/"tools/sign-release.py"),"--key",str(self.key),"--version","2.1.0","--component","runner","--output",str(output)],check=True)
-        _,package=validate_release(json.loads(output.read_text()),self.modulus)
-        import zipfile
-        with zipfile.ZipFile(io.BytesIO(base64.b64decode(package["code"]))) as z:
-            compile(z.read("index.py"),"index.py","exec")
+        with tempfile.TemporaryDirectory() as d:
+            output=Path(d)/"release"
+            subprocess.run(["python3",str(ROOT/"tools/publish-release.py"),"--version","2.1.0","--output",str(output)],check=True,stdout=subprocess.DEVNULL)
+            entries=json.loads((output/"catalog.json").read_text())["entries"]
+            digest=next(e["digest"] for e in entries if e["component"]=="runner")
+            _,package=validate_release(json.loads((output/(digest+".json")).read_text()))
+            import zipfile
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(package["code"]))) as z:
+                compile(z.read("index.py"),"index.py","exec")
+
 
 class FilesTests(unittest.TestCase):
     def setUp(self):
