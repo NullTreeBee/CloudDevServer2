@@ -10,10 +10,10 @@ import re
 from datetime import datetime, timezone
 
 # Actions available in the first independently deployable management plane.
-ACTIONS = frozenset({"install", "start", "stop", "configure", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","discover-models","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"})
+ACTIONS = frozenset({"install", "start", "stop", "configure", "configure-features", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","discover-models","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"})
 MUTATIONS = frozenset(ACTIONS)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
-APPROVAL_REQUIRED = frozenset({"install", "configure", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","install-codex","install-hub"})
+APPROVAL_REQUIRED = frozenset({"install", "configure", "configure-features", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","install-codex","install-hub"})
 
 
 def utc_now():
@@ -35,7 +35,8 @@ def checksum(value):
 def initial_state(config):
     from clouddev.providers import initial
     from clouddev.infrastructure import DEFAULT
-    return {"infra":dict(DEFAULT),"ai":initial(),"revision": 0, "config_revision": 0, "config": config, "instance_id": None,
+    from clouddev.features import DEFAULT as FEATURES
+    return {"infra":dict(DEFAULT),"ai":initial(),"features":dict(FEATURES),"revision": 0, "config_revision": 0, "config": config, "instance_id": None,
             "jobs": [], "runtime_start": None, "runtime_month": "",
             "runtime_seconds": 0, "snapshots": []}
 
@@ -66,7 +67,21 @@ def new_request(state, action, job_id, actor, proposed, now):
         raise ValueError("A workspace already exists")
     if action in {"start", "stop", "destroy-workspace", "backup", "pair-tailscale"} and not state["instance_id"]:
         raise ValueError("No workspace installed")
-    if action == "configure":
+    from clouddev.features import desired, effective, validate
+    flags = effective(desired(state))
+    required = {"install-hub": "hub", "install-codex": "codex",
+                "configure-providers": "managed_ai", "discover-models": "managed_ai"}.get(action)
+    if action == "update-tool" and isinstance(proposed, dict):
+        required = {"opencode": "opencode", "code-server": "vscode", "codex": "codex"}.get(proposed.get("tool"))
+    if required and not flags[required]:
+        raise ValueError("Enable the feature in Settings before using it")
+    if required and state.get("feature_policy_ready") and (not state.get("features_applied") or not effective(state["features_applied"])[required]):
+        raise ValueError("Apply pending feature settings before using this tool")
+    if action == "configure-features":
+        proposed = validate(proposed)
+        if state.get("instance_id") and state.get("power") not in {"running", "stopped"}:
+            raise ValueError("Wait for the workspace to start or stop")
+    elif action == "configure":
         if proposed is None:
             raise ValueError("Configuration required")
         # Bootstrap-time options cannot silently mutate existing services.
@@ -78,7 +93,7 @@ def new_request(state, action, job_id, actor, proposed, now):
                     raise ValueError("Changing this setting requires a fresh workspace")
             if proposed["workspace_gb"] < state["config"]["workspace_gb"]:
                 raise ValueError("Cannot shrink workspace storage")
-    elif action in {"update-infrastructure","rollback-infrastructure"}:
+    elif action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
         from clouddev.releases import validate_infrastructure
         from clouddev.infrastructure import DEFAULT
         fields={"digest","version","settings"} if action=="update-infrastructure" else {"settings"}
@@ -152,10 +167,10 @@ def new_request(state, action, job_id, actor, proposed, now):
         job["plan"] = {
             "id": job_id, "action": action, "instance_id": state["instance_id"],
             "config_revision": state["config_revision"],
-            "current": state.get("infra",{"log_retention_days":14,"api_rate":10,"api_burst":20}) if action in {"update-infrastructure","rollback-infrastructure"} else state.get("ai",{}) if action=="configure-providers" else state["config"], "proposed": proposed,
-            "data_loss": action in {"destroy-workspace","delete-backup","delete-retained-volume"}, "disruption": action in {"configure", "destroy-workspace","update-backend","rollback-backend","update-tool","configure-providers","install-hub"},
+            "current": state.get("infra",{"log_retention_days":14,"api_rate":10,"api_burst":20}) if action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"} else state.get("ai",{}) if action=="configure-providers" else desired(state) if action=="configure-features" else state["config"], "proposed": proposed,
+            "data_loss": action in {"destroy-workspace","delete-backup","delete-retained-volume"}, "disruption": action in {"configure", "configure-features", "destroy-workspace","update-backend","rollback-backend","update-tool","configure-providers","install-hub"},
             "retains_workspace_volume": True,
-            "may_expire_logs":action in {"update-infrastructure","rollback-infrastructure"},
+            "may_expire_logs":action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"},
         }
         job["plan_digest"] = checksum(job["plan"])
     out = copy.deepcopy(state)
@@ -178,7 +193,7 @@ def approve(state, job_id, digest, actor, confirm, now):
     age = (now - datetime.fromisoformat(job["created"])).total_seconds()
     if not 0 <= age <= 1800:
         raise ValueError("Plan expired")
-    if job["action"] in {"destroy-workspace", "restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure"} and confirm is not True:
+    if job["action"] in {"destroy-workspace", "restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"} and confirm is not True:
         raise ValueError("Explicit confirmation required")
     out = copy.deepcopy(state)
     target = active(out)

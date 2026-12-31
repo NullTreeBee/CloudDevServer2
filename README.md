@@ -37,6 +37,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   concurrent Codex conversations with device sign-in, live progress,
   approvals, steering, interruption, saved history and completion alerts.
   Four private HTTP/API/WebSocket preview slots; optional GitHub device login.
+- **Central Settings:** optional service and feature switches, lean workspace preset, copyable connection directory, AI providers, runtime/storage/budget/backup settings, reviewed management-plane controls and cost breakdown. See [Settings and cost-conscious operation](docs/settings-and-costs.md).
 - Cost-aware controls: AWS public compute-price lookup with override, per-session
   estimates, recent resource-based sizing suggestions, model cost comparison,
   conservative opt-in idle stop, keep-awake leases and optional email alerts.
@@ -45,7 +46,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   configurable simultaneous requests, RPM and conservative TPM.
 - Automatic signed catalogue discovery using an installation-managed KMS
   signing key, with an explicitly authorized publisher. Signed infrastructure
-  releases can adjust log retention and API throttling with rollback.
+  releases or reviewed Settings changes can adjust log retention and API throttling with rollback.
 - Signed imports for the controller shell, management API, lifecycle worker,
   OpenCode and VS Code. Backend code is published to a candidate Lambda
   version and smoke checked before switching its live alias. Prior versions
@@ -81,7 +82,7 @@ services remain private behind Tailscale.
 ```sh
 python3 -m unittest discover -s tests -v
 python3 tools/build.py
-node --check controller/app.js
+node --input-type=module --check < controller/app.js
 node --check hub/app.js
 bash -n cloud-init/bootstrap.sh
 ```

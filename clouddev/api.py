@@ -96,6 +96,11 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
                 proposed = {"snapshot_id": data.get("snapshot_id")}
             elif data.get("action")=="delete-retained-volume":
                 proposed={"volume_id":data.get("volume_id")}
+            elif data.get("action") == "configure-infrastructure":
+                if set(data)!={"id","action","config"}:raise ValueError("Invalid infrastructure settings request")
+                proposed={"settings":proposed}
+            elif data.get("action") == "configure-features":
+                if set(data)!={"id","action","config"}:raise ValueError("Invalid feature settings request")
             elif proposed is not None:
                 proposed = WorkspaceConfig.from_dict(proposed).to_dict()
                 if proposed["region"] != region or proposed["bedrock_region"] != region:

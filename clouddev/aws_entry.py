@@ -65,7 +65,7 @@ def runner_handler(event, context):
         updated = copy.deepcopy(state)
         updated["runner_error"] = "AWS reconciliation failed; check the management logs."
         job = active(updated)
-        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
             job["error"] = "Reconciliation failed; will retry safely."
         if updated != state:
             try:

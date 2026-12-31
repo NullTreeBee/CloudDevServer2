@@ -69,7 +69,7 @@ on-request approvals. Send a message, watch streamed text/command progress,
 steer an active turn, interrupt, or approve/decline an exact command or file
 change request. Structured tool questions can be answered; broad permission
 or MCP elicitation requests are declined rather than implicitly granting
-access. Up to eight concurrent managed turns are allowed, only one per project
+access. The maximum concurrent managed turns is configurable from one to eight in controller Settings, with only one per project
 checkout. Use separate Git worktrees for parallel editing. Other client
 sessions are not coordinated by this lock; avoid editing the same worktree
 concurrently from SSH, VS Code or OpenCode.
@@ -128,7 +128,7 @@ current input/output rates and token estimates; it ranks those estimates
 rather than inventing provider prices or assuming a ChatGPT subscription is
 metered API billing.
 
-Optional idle stop defaults off. When enabled (minimum 15 minutes), a series of
+See [Settings and cost-conscious operation](settings-and-costs.md) for feature switches, connection addresses, credit-mode safeguards and cost estimates. Optional idle stop defaults off. When enabled (minimum 15 minutes), a series of
 fresh diagnostic samples must show no outstanding Hub turns, approvals,
 preview assignments, Git or GitHub sign-in jobs, keep-awake lease, active
 interactive connections, unknown developer processes, running rootless Docker

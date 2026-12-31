@@ -61,6 +61,8 @@ def update(bucket,region,release_key,digest):
         if package["schema"]!=3:
             raise ValueError("Not a workspace tool release")
         tool,version=package["component"],package["tool_version"]
+        if not effective(read_policy())[{"code-server":"vscode","opencode":"opencode","codex":"codex"}[tool]]:
+            raise ValueError("Tool disabled in feature policy")
         if tool=="codex":
             # The complete package and its versioned selection live in dev's
             # persistent home. The signed digest is checked by the dev installer.

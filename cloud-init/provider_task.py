@@ -103,6 +103,8 @@ WantedBy=timers.target
 def apply(installation,region,allowed,job,encoded):
     if os.geteuid()!=0 or not re.fullmatch(r"[a-z0-9]{8,16}",installation) or not re.fullmatch(r"[a-zA-Z0-9-]{16,64}",job) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+",region):
         raise ValueError("Invalid provider job")
+    if not effective(read_policy())["managed_ai"]:
+        raise ValueError("Managed AI disabled in feature policy")
     data=json.loads(base64.b64decode(encoded,validate=True))
     config=validate(data["config"]);rotate=data["rotate"]
     if rotate is not None and (rotate=="bedrock" or rotate not in config["providers"]):

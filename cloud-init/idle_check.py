@@ -64,6 +64,12 @@ def activity():
                 )
                 if not baseline:return out
             except FileNotFoundError:continue
+        # Disabled OpenCode needs no session probe, but only if the managed
+        # service is confirmed inactive and the process/connection checks passed.
+        if not effective(read_policy())["opencode"]:
+            if subprocess.run(["systemctl","is-active","--quiet","dev-opencode"],timeout=5).returncode==3:
+                out["idle"]=True
+            return out
         # OpenCode V2: list all sessions and verify each server-side agent is
         # idle via the documented wait operation. Limit to a complete bounded
         # inventory; a timeout, pagination, unsupported API or unknown state

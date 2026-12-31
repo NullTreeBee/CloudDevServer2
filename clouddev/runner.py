@@ -285,6 +285,20 @@ class Workspace:
             return output.split()[1],command_id
         return False,command_id
 
+    def apply_features(self, instance_id, settings, command_id=None):
+        from clouddev.state import checksum
+        if not command_id:
+            encoded=base64.b64encode(json.dumps(settings,separators=(",",":")).encode()).decode()
+            result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["FEATURE_DOCUMENT"],
+                Parameters={"Settings":[encoded]},TimeoutSeconds=600,Comment="CloudDevServer2 optional feature policy")
+            return None,result["Command"]["CommandId"]
+        try: invocation=self.ssm.get_command_invocation(CommandId=command_id,InstanceId=instance_id)
+        except Exception as exc:
+            if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
+            raise
+        if invocation["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
+        return invocation["Status"]=="Success" and invocation.get("StandardOutputContent","").strip()=="features "+checksum(settings),command_id
+
     def request_idle_stop(self,instance_id):
         return self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["IDLE_DOCUMENT"],
             TimeoutSeconds=60,Comment="Recheck workspace inactivity before optional stop")
@@ -310,6 +324,43 @@ class Workspace:
                             if x.is_finite() and 0<x<1000:values.add(float(x))
                         except (InvalidOperation,TypeError):pass
         return values.pop() if len(values)==1 else None
+
+    def gp3_price(self,region):
+        """Regional gp3 storage price per GB-month; never infer on ambiguity."""
+        from decimal import Decimal, InvalidOperation
+        if not self.pricing:return None
+        filters={"regionCode":region,"volumeApiName":"gp3","productFamily":"Storage"}
+        page=self.pricing.get_products(ServiceCode="AmazonEC2",Filters=[
+            {"Type":"TERM_MATCH","Field":k,"Value":v} for k,v in filters.items()],MaxResults=100)
+        if page.get("NextToken"):return None
+        values=set()
+        for raw in page.get("PriceList",[]):
+            product=json.loads(raw)
+            if product.get("product",{}).get("productFamily")!="Storage":continue
+            for term in product.get("terms",{}).get("OnDemand",{}).values():
+                for dim in term.get("priceDimensions",{}).values():
+                    if dim.get("unit")=="GB-Mo" and dim.get("beginRange")=="0" and dim.get("endRange")=="Inf":
+                        try:
+                            x=Decimal(dim.get("pricePerUnit",{}).get("USD","invalid"))
+                            if x.is_finite() and 0<x<100:values.add(float(x))
+                        except (InvalidOperation,TypeError):pass
+        return values.pop() if len(values)==1 else None
+
+    def retained_storage(self,volume_ids):
+        """Only summarize the installation's explicitly retained encrypted disks."""
+        ids=sorted(set(volume_ids))
+        if not ids:return 0
+        if len(ids)>100:return None
+        rows=self.ec2.describe_volumes(VolumeIds=ids).get("Volumes",[])
+        if sorted(row["VolumeId"] for row in rows)!=ids:return None
+        if any(self.tag not in row.get("Tags",[]) or not row.get("Encrypted") or row.get("VolumeType")!="gp3" or type(row.get("Size")) is not int for row in rows):return None
+        return sum(row["Size"] for row in rows)
+
+    def standard_credits(self,instance_id):
+        result=self.ec2.modify_instance_credit_specification(InstanceCreditSpecifications=[
+            {"InstanceId":instance_id,"CpuCredits":"standard"}])
+        return (not result.get("UnsuccessfulInstanceCreditSpecifications") and
+                any(row.get("InstanceId")==instance_id for row in result.get("SuccessfulInstanceCreditSpecifications",[])))
 
     def notify_completion(self,count):
         if self.sns and self.env.get("AGENT_TOPIC"):
@@ -403,6 +454,7 @@ class Workspace:
 def step(state, workspace, now):
     """One bounded reconciliation step. May perform at most a few AWS calls."""
     from clouddev.state import active, meter, iso, checksum, schedule_backup
+    from clouddev.features import desired, effective, DEFAULT
     out = copy.deepcopy(state)
     instance = workspace.owned_instances()
     iid = instance["InstanceId"] if instance else None
@@ -417,6 +469,7 @@ def step(state, workspace, now):
             raise ValueError("Unexpected workspace identity; manual recovery required")
         out["instance_id"] = iid
     config = out["config"]
+    flags = effective(desired(out))
     running = power in {"running", "pending", "stopping"}
     out = meter(out, now, running)
     if running and not out.get("session_start"):
@@ -434,7 +487,7 @@ def step(state, workspace, now):
             return out
         if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
             return out
-        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"}:
+        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","install-hub","configure-features","schedule-stop","cancel-scheduled-stop"}:
             active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
                 step="emergency-stop",error="Stopped at operator request")
         out.pop("stop_requested",None)
@@ -445,14 +498,14 @@ def step(state, workspace, now):
         workspace.ec2.stop_instances(InstanceIds=[iid])
         out["power"] = "stopping"
         out.pop("stop_at",None)
-        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
             active(out).update(status="failed", step="scheduled-stop" if scheduled else "runtime-limit", error="Scheduled stop reached" if scheduled else "Runtime allowance reached")
         return out
     job = active(out)
     if job:out.pop("idle_since",None)
     if not job:
         out=schedule_backup(out,now)
-        if not active(out) and workspace.env.get("PRICE_LOOKUP")=="true":
+        if not active(out) and flags["cost_insights"] and workspace.env.get("PRICE_LOOKUP")=="true":
             last=out.get("compute_price_checked_at")
             identity=config["region"]+"/"+config["instance_type"]
             if not last or out.get("compute_price_identity")!=identity or (now-datetime.fromisoformat(last)).total_seconds()>=86400:
@@ -468,9 +521,26 @@ def step(state, workspace, now):
                             if value is not None:candidates[size]=value
                     out["compute_alternatives"]=candidates
                 except Exception:pass
+                try:
+                    storage=workspace.gp3_price(config["region"])
+                    if storage is not None:out["storage_price_usd"]=storage
+                except Exception:pass
+        if not active(out) and flags["cost_insights"] and workspace.env.get("PRICE_LOOKUP")=="true":
+            retained=sorted(out.get("retained_volumes",[]))
+            last=out.get("retained_storage_checked_at")
+            if out.get("retained_storage_ids")!=retained or not last or (now-datetime.fromisoformat(last)).total_seconds()>=86400:
+                out["retained_storage_checked_at"]=iso(now)
+                out["retained_storage_ids"]=retained
+                out.pop("retained_storage_gb",None)
+                try:
+                    size=workspace.retained_storage(retained)
+                    if type(size) is int and size>=0:out["retained_storage_gb"]=size
+                except Exception:pass
         if not active(out) and iid and power=="running" and workspace.env.get("DIAGNOSTICS_DOCUMENT"):
             last=out.get("diagnostic_attempt_at") or out.get("diagnostic_at")
-            if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=300:
+            needs_activity=flags["hub"] and (config.get("idle_minutes") or config.get("notify_agent_completion"))
+            diagnostic_interval=300 if needs_activity or flags["usage_display"] or flags["cost_insights"] else 900
+            if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=diagnostic_interval:
                 result,command=workspace.diagnostics(iid,out.get("diagnostic_command"))
                 if result is None:out["diagnostic_command"]=command
                 else:
@@ -481,7 +551,7 @@ def step(state, workspace, now):
                         out["diagnostic_at"]=iso(now)
                         out["ai_usage"]=result.pop("ai_usage",None)
                         out["diagnostics"]=result
-                        if "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
+                        if flags["cost_insights"] and "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
                             history=out.get("sizing_samples",[])
                             history=[x for x in history if x.get("type")==config["instance_type"]][-11:]
                             history.append({"type":config["instance_type"],"memory_mib":round(result["memory_used_percent"]*result["memory_total_mib"]/100),"load":result["load_1m"]})
@@ -490,12 +560,12 @@ def step(state, workspace, now):
                         if activity.get("known"):
                             count=activity["completed"]
                             previous=out.get("agent_completion_cursor",0 if config.get("notify_agent_completion") else count)
-                            if config.get("notify_agent_completion") and count>previous:
+                            if flags["hub"] and flags["codex"] and config.get("notify_agent_completion") and count>previous:
                                 try:
                                     if workspace.notify_completion(count-previous):out["agent_completion_cursor"]=count
                                 except Exception:pass # notification is best-effort, retry next diagnostic
                             else:out["agent_completion_cursor"]=count
-                        if config.get("idle_minutes",0) and activity.get("known") and activity.get("idle") and workspace.env.get("IDLE_DOCUMENT"):
+                        if flags["hub"] and config.get("idle_minutes",0) and activity.get("known") and activity.get("idle") and workspace.env.get("IDLE_DOCUMENT"):
                             since=out.setdefault("idle_since",iso(now))
                             if (now-datetime.fromisoformat(since)).total_seconds()>=config["idle_minutes"]*60:
                                 workspace.request_idle_stop(iid)
@@ -504,7 +574,7 @@ def step(state, workspace, now):
                         else:out.pop("idle_since",None)
                     else:out.pop("idle_since",None)
         return out
-    if job["action"] in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}: 
+    if job["action"] in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}: 
         return out  # independent immutable updater owns this job
     if job["status"] == "awaiting-approval":
         if (now - datetime.fromisoformat(job["created"])).total_seconds() > 1800:
@@ -531,6 +601,50 @@ def step(state, workspace, now):
         job.update(status="succeeded", step=message, completed=iso(now))
     def fail(message):
         job.update(status="failed", step="failed", error=message, completed=iso(now))
+    def reconcile_features(settings):
+        """A pending policy is applied on start/install or an approved live change.
+        Never claim success until the bounded fixed SSM document confirms it."""
+        if not workspace.env.get("FEATURE_DOCUMENT"):
+            if settings == DEFAULT and action in {"install","start"}:return True
+            fail("Feature support requires the current management stack; update it first")
+            return False
+        if not out.get("feature_policy_ready"):
+            if not job.get("hub_finished"):
+                result, command=workspace.install_hub(iid,job.get("hub_command"))
+                job.update(hub_command=command,step="preparing-feature-aware-hub")
+                if result is None:return None
+                if result is False:
+                    fail("Hub setup deferred; stop active agents or previews and retry")
+                    return False
+                job["hub_finished"]=True
+                out["hub_version"]=result
+            elif out.get("hub_setup_error"):
+                fail("Feature-aware Hub setup was unsuccessful; retry Settings")
+                return False
+            out["feature_policy_ready"]=True
+        # Skip downloading Codex if the operator disabled its managed feature.
+        if settings["codex"] and not out.get("tool_versions",{}).get("codex") and not job.get("codex_finished") and workspace.env.get("CODEX_DOCUMENT"):
+            result,command=workspace.install_codex(iid,job.get("codex_command"))
+            job.update(codex_command=command,step="installing-optional-codex")
+            if result is None:return None
+            job["codex_finished"]=True
+            if result is False:out["codex_setup_error"]="Codex unavailable; retry from Workspace."
+            else:
+                out.setdefault("tool_versions",{})["codex"]=result
+                out.pop("codex_setup_error",None)
+        result, command=workspace.apply_features(iid,settings,job.get("feature_command"))
+        job.update(feature_command=command,step="applying-feature-settings")
+        if result is None:return None
+        if not result:
+            out["feature_policy_ready"]=True
+            out.pop("features_applied",None)
+            fail("Feature settings not verified; stop active tasks and retry Settings")
+            return False
+        out["features_applied"]=dict(settings)
+        out["feature_policy_ready"]=True
+        out.pop("hub_setup_error",None)
+        return True
+
     if action == "install":
         if limit:
             fail("Monthly runtime allowance reached")
@@ -557,7 +671,7 @@ def step(state, workspace, now):
                 if health == "ready" or job.get("provider_command"):
                     # Optional tool setup is a separate fixed SSM operation,
                     # so failure never makes OpenCode/VS Code inaccessible.
-                    if workspace.env.get("CODEX_DOCUMENT") and not job.get("codex_finished"):
+                    if flags["codex"] and workspace.env.get("CODEX_DOCUMENT") and not job.get("codex_finished"):
                         result,command=workspace.install_codex(iid,job.get("codex_command"))
                         job.update(codex_command=command,step="installing-codex")
                         if result is None:return out
@@ -574,12 +688,16 @@ def step(state, workspace, now):
                         if result is False:out["hub_setup_error"]="Hub unavailable; retry from Workspace."
                         else:
                             out["hub_version"]=result;out.pop("hub_setup_error",None)
-                    if out.get("ai",{}).get("providers"):
+                    if out.get("ai",{}).get("providers") and not job.get("provider_finished"):
                         success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
                         job.update(provider_command=command,step="restoring-ai-settings")
-                        if success is False:fail("Workspace ready but restoring AI providers failed")
-                        elif success is True:done("Workspace ready; Tailscale enrollment required")
-                    else:done("Workspace ready; Tailscale enrollment required")
+                        if success is False:
+                            fail("Workspace ready but restoring AI providers failed");return out
+                        if success is None:return out
+                        job["provider_finished"]=True
+                    if workspace.env.get("FEATURE_DOCUMENT") and out.get("features_applied") != desired(out):
+                        if reconcile_features(desired(out)) is not True:return out
+                    done("Workspace ready; Tailscale enrollment required")
                 elif health == "failed":
                     fail("Workspace bootstrap failed; inspect SSM recovery logs")
         else:
@@ -590,10 +708,37 @@ def step(state, workspace, now):
         elif limit:
             fail("Monthly runtime allowance reached")
         elif power == "stopped":
+            if instance.get("InstanceType",config["instance_type"]).startswith("t3") and workspace.env.get("STANDARD_CREDITS")=="true":
+                if not workspace.standard_credits(iid):
+                    fail("Could not confirm standard CPU-credit mode; retry start")
+                    return out
             workspace.ec2.start_instances(InstanceIds=[iid])
             job["step"] = "starting"
         elif power == "running":
+            if workspace.env.get("FEATURE_DOCUMENT") and "features" in out and out.get("features_applied") != desired(out):
+                health,command=workspace.health(iid,job.get("health_command"))
+                job["health_command"]=command
+                if health=="failed":fail("Workspace bootstrap failed");return out
+                if health!="ready":return out
+                if reconcile_features(desired(out)) is not True:return out
             done("Workspace running")
+    elif action=="configure-features":
+        settings=job["proposed"]
+        if not workspace.env.get("FEATURE_DOCUMENT"):
+            fail("Update the management stack before changing feature settings")
+        elif not iid or power=="stopped":
+            out["features"]=settings
+            out["config_revision"]+=1
+            done("Feature settings saved; applied on next start or install")
+        elif power=="running":
+            # Persist intent before dispatch; retain it if application fails so
+            # Settings can show the discrepancy and the operator can retry.
+            if out.get("features") != settings:
+                out["features"]=settings
+                out["config_revision"]+=1
+                return out
+            if reconcile_features(settings) is True:done("Feature settings applied")
+        else:fail("Wait for the workspace to start or stop")
     elif action=="schedule-stop":
         if power!="running":fail("Workspace must be running")
         else:
@@ -622,6 +767,10 @@ def step(state, workspace, now):
                 workspace.ec2.modify_instance_attribute(InstanceId=iid, InstanceType={"Value": desired["instance_type"]})
                 job["step"] = "changing-instance-type"
             else:
+                if iid and desired["instance_type"].startswith("t3") and workspace.env.get("STANDARD_CREDITS")=="true":
+                    if not workspace.standard_credits(iid):
+                        fail("Could not confirm standard CPU-credit mode; retry before starting")
+                        return out
                 workspace.change_budgets(config, desired)
                 out["config"] = desired
                 out["config_revision"] += 1
@@ -645,6 +794,8 @@ def step(state, workspace, now):
             out.pop("tailnet_dns", None)
             out.pop("tool_versions",None)
             out.pop("hub_version",None)
+            out.pop("feature_policy_ready",None)
+            out.pop("features_applied",None)
             out.pop("hub_setup_error",None)
             out.pop("agent_completion_cursor",None)
             out.pop("sizing_samples",None)

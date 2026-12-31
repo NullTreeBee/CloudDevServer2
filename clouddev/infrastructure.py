@@ -1,4 +1,4 @@
-"""Signed changes to existing infrastructure controls; no CloudFormation/IAM escalation.
+"""Approved or signed changes to existing infrastructure controls; no CloudFormation/IAM escalation.
 
 The immutable updater snapshots and verifies actual settings before mutation.
 Only these fixed existing resources are addressable, and failures trigger a
@@ -7,7 +7,7 @@ bounded rollback. Log expiration is irreversible even if retention is restored.
 import copy
 from datetime import datetime
 
-ACTIONS={"update-infrastructure","rollback-infrastructure"}
+ACTIONS={"update-infrastructure","rollback-infrastructure","configure-infrastructure"}
 DEFAULT={"log_retention_days":14,"api_rate":10,"api_burst":20}
 
 class Controls:
@@ -67,6 +67,7 @@ def step(state,controls,releases,now):
             job.update(step="restore-infrastructure",error="Change failed; restoring previous controls")
             return out
         out["infra"]=desired
+        out["config_revision"]+=1
         out["infra_history"]=[job["previous"]]+[x for x in out.get("infra_history",[]) if x not in [desired,job["previous"]]][:9]
         job.update(status="succeeded",step="Infrastructure settings validated",error=None,completed=iso(now))
     elif stage=="restore-infrastructure":

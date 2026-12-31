@@ -28,7 +28,8 @@ an explicit spending limit and authorization. It does not modify V1.
 
 ## Workspace
 
-Configure desired settings, review the plan and approve it. Choose Install,
+Open Settings to configure optional features, review costs, copy connection
+addresses and choose compute/storage/provider settings. See [Settings and cost-conscious operation](settings-and-costs.md). Review the plan and approve it. Choose Install,
 approve and leave the controller open or close it; the scheduled runner
 continues. Bootstrap normally takes several minutes. The instance is not
 accessible until private enrollment.
