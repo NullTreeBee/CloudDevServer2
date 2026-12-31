@@ -109,6 +109,40 @@ warnings/errors, application logs and durable job history. Old noncurrent
 catalogue object versions expire after 90 days; current catalogues and signed
 release packages needed for rollback are retained.
 
+## Managed AI usage allowances
+
+Settings > AI > Connected providers > Edit supports individual daily and
+monthly reserved-token allowances. New provider forms suggest 1,000,000
+reservations per day and 5,000,000 per month; existing providers remain
+unlimited until you explicitly edit/approve them. Zero means unlimited.
+The suggestion button also reduces maximum output to at most 4,096 tokens.
+Choose one agent/request at a time and keep contexts small for inexpensive
+reviews; a full repository review can process repeated context many times.
+Do not blindly raise limits or retry a request that exceeds the allowance.
+
+The gateway reserves estimated input (UTF-8 request bytes) plus the configured
+maximum output **before** contacting the provider. A request exceeding the
+allowance returns HTTP 402 and never reaches the provider. Unavailable or
+corrupt reservation storage fails closed. Failed/disconnected upstream calls
+are not refunded; usage counts may therefore exceed actual billing. Daily and
+monthly windows reset in UTC. Actual reported input/output counts are shown
+separately when the provider includes them. This conservative approximation
+is not a tokenizer or a dollar-denominated spending cap. The gateway stores
+the ledger on the protected workspace data disk so it survives a normal
+stop, restart and compute rebuild using that same disk. Restoring an older
+snapshot rolls accounting back to that snapshot; a fresh disk starts a new
+ledger. Older monthly-only accounting is retained on migration and
+conservatively treated as today's usage until the next UTC day.
+
+Direct provider access, native Bedrock/OpenCode configurations and Codex
+sessions outside the gateway are not covered. Provider-side limits, account
+budgets and external subscription allowances remain independent. Review the
+provider's actual bill. On existing V2 workspaces, after updating the stack,
+edit and save the provider to migrate its gateway and activate these controls.
+Configuration restarts the gateway; do not run inference during the change.
+If migration or quota storage fails, the gateway may remain unavailable until
+the configuration is reapplied or repaired; it does not silently bypass limits.
+
 ## Existing V2 installations
 
 Use the generated installer to update **only the V2 stack** once. Review the

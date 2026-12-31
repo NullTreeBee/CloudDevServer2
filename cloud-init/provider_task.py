@@ -4,6 +4,8 @@ import fcntl
 import grp
 import json
 import os
+import pwd
+import stat
 from pathlib import Path
 import re
 import subprocess
@@ -19,6 +21,8 @@ UNIT="""[Unit]
 Description=CloudDev private inference gateway
 After=network-online.target dev-imds-guard.service
 Requires=dev-imds-guard.service
+RequiresMountsFor=/srv/dev
+ConditionPathIsMountPoint=/srv/dev
 [Service]
 User=clouddev-ai
 Group=clouddev-ai
@@ -31,6 +35,7 @@ PrivateTmp=true
 CapabilityBoundingSet=
 StateDirectory=clouddev2-ai
 StateDirectoryMode=0700
+ReadWritePaths=/srv/dev/.clouddev2-ai
 Restart=on-failure
 RestartSec=3
 [Install]
@@ -66,6 +71,47 @@ def get_optional(ssm,name):
     try:return ssm.get_parameter(Name=name,WithDecryption=True)["Parameter"]["Value"]
     except ssm.exceptions.ParameterNotFound:return None
 
+def prepare_usage_ledger(gid):
+    mount=Path("/srv/dev")
+    info=mount.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022 or not os.path.ismount(mount):
+        raise RuntimeError("Protected workspace mount unavailable")
+    directory=mount/".clouddev2-ai"
+    uid=pwd.getpwnam("clouddev-ai").pw_uid
+    legacy=Path("/var/lib/clouddev2-ai/usage.json")
+    target=directory/"usage.json"
+    # Quiesce the old gateway before migrating or changing ledger ownership.
+    # No old process may send more requests while the new ledger is copied.
+    if Path("/etc/systemd/system/clouddev-ai.service").exists():
+        command("systemctl","stop","clouddev-ai.service")
+    directory.mkdir(mode=0o700,exist_ok=True)
+    info=directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_mode&0o077:
+        raise RuntimeError("Unsafe usage ledger directory")
+    os.chown(directory,uid,gid)
+    os.chmod(directory,0o700)
+    if not target.exists() and not target.is_symlink() and legacy.exists():
+        fd=os.open(legacy,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as stream:
+            info=os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>65536:
+                raise RuntimeError("Unsafe legacy usage ledger")
+            content=stream.read(65537)
+            if not isinstance(json.loads(content),dict):
+                raise RuntimeError("Invalid legacy usage ledger")
+        atomic(target,content)
+    if target.exists() or target.is_symlink():
+        fd=os.open(target,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        try:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_size>65536:
+                raise RuntimeError("Unsafe usage ledger")
+            os.fchown(fd,uid,gid);os.fchmod(fd,0o600);os.fsync(fd)
+        finally:os.close(fd)
+        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+
 def initialize(region,bedrock):
     try:grp.getgrnam("clouddev-ai")
     except KeyError:command("useradd","--system","--user-group","--no-create-home","--shell","/usr/sbin/nologin","clouddev-ai")
@@ -94,6 +140,7 @@ OnUnitActiveSec=1h
 [Install]
 WantedBy=timers.target
 """,0o644)
+    prepare_usage_ledger(gid)
     command("systemctl","daemon-reload")
     if bedrock:
         command("systemctl","start","clouddev-ai-token.service")

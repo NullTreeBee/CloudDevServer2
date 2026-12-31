@@ -50,6 +50,10 @@
 <label>Discovered model IDs<select id="discovered-models"><option value="">No catalogue fetched yet</option></select></label><button id="add-discovered" type="button">Add selected model</button>
 <label>Context window (tokens; verify for chosen models)<input id="provider-context" type="number" min="1024" max="4000000" step="1" value="128000" required></label>
 <label>Maximum output tokens<input id="provider-output" type="number" min="1" max="200000" step="1" value="8192" required></label>
+<label>Daily reserved-token allowance (0 = unlimited)<input id="provider-daily" type="number" min="0" max="1000000000" step="1" value="1000000" required></label>
+<label>Monthly reserved-token allowance (0 = unlimited)<input id="provider-monthly" type="number" min="0" max="1000000000" step="1" value="5000000" required></label>
+<p>New providers suggest 1 million reservations per day and 5 million per month. These are conservative request estimates, not actual billed tokens or a currency cap. Limits reset at UTC midnight/month-end; failed upstream requests also reserve allowance. Direct CLI/provider access is not limited.</p>
+<button type="button" id="suggest-ai-allowance">Use suggested cost-conscious limits</button>
 <button id="save-provider" class="primary" type="submit">Review provider changes</button></form>
 <form id="ai-limits" class="panel fields"><h2>Default model and request limits</h2><label>Default model<select id="default-model"></select></label>
 <label>Simultaneous model requests<input id="ai-concurrency" type="number" min="1" max="16" required></label><label>Requests per minute<input id="ai-rpm" type="number" min="1" max="600" required></label><label>Reserved tokens per minute (conservative estimate)<input id="ai-tpm" type="number" min="1000" max="10000000" required></label>

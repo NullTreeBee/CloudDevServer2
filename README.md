@@ -37,7 +37,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   concurrent Codex conversations with device sign-in, live progress,
   approvals, steering, interruption, saved history and completion alerts.
   Four private HTTP/API/WebSocket preview slots; optional GitHub device login.
-- **Central Settings:** optional service and feature switches, lean workspace preset, copyable connection directory, AI providers, runtime/storage/budget/backup settings, reviewed management-plane controls and cost breakdown. See [Settings and cost-conscious operation](docs/settings-and-costs.md).
+- **Central Settings:** optional service and feature switches, lean workspace preset, copyable connection directory, AI providers and per-provider daily/monthly managed token allowances, runtime/storage/budget/backup settings, reviewed management-plane controls and cost breakdown. See [Settings and cost-conscious operation](docs/settings-and-costs.md).
 - Cost-aware controls: AWS public compute-price lookup with override, per-session
   estimates, recent resource-based sizing suggestions, model cost comparison,
   conservative opt-in idle stop, keep-awake leases and optional email alerts.

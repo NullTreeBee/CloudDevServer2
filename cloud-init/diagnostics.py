@@ -15,7 +15,9 @@ for label,path in (("workspace","/srv/dev"),("root","/")):
     services[label+"_disk_used_percent"]=round(usage.used/usage.total*100)
 services["bootstrap"]="ready" if Path("/var/lib/dev-platform-ready").exists() else "not ready"
 try:
-    fd=os.open("/var/lib/clouddev2-ai/usage.json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    ledger=Path("/srv/dev/.clouddev2-ai/usage.json")
+    if not ledger.exists() and not ledger.is_symlink():ledger=Path("/var/lib/clouddev2-ai/usage.json")
+    fd=os.open(ledger,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,"rb") as stream:
         if stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             data=json.loads(stream.read(65536))
@@ -28,7 +30,11 @@ try:
                     row=data.get("providers",{}).get(name,{})
                     if isinstance(row,dict) and all(type(row.get(k)) is int and 0<=row[k]<=10**15 for k in fields):
                         safe[name]={k:row[k] for k in fields}
+                    if name in safe and data.get("day")==time.strftime("%Y-%m-%d",time.gmtime()) and type(row.get("daily_reserved_tokens")) is int and 0<=row["daily_reserved_tokens"]<=row["reserved_tokens"]:
+                        safe[name]["daily_reserved_tokens"]=row["daily_reserved_tokens"]
                 services["ai_usage"]={"month":month,"providers":safe}
+                if data.get("day")==time.strftime("%Y-%m-%d",time.gmtime()):
+                    services["ai_usage"]["day"]=data["day"]
 except (OSError,ValueError,TypeError,AttributeError):pass
 # Fixed non-secret machine telemetry. No process names, paths or CLI credentials.
 try:

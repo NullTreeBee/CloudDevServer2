@@ -299,6 +299,8 @@ function loadProviderForm(){
   const name=$("provider-name").value,ai=aiConfig(),item=ai.providers[name];
   $("provider-models").value=(item?.models||[]).join(", ");
   $("provider-context").value=item?.context||128000;$("provider-output").value=item?.output||8192;
+  $("provider-daily").value=item?item.daily_reserved_tokens??0:1000000;
+  $("provider-monthly").value=item?item.monthly_reserved_tokens??0:5000000;
   $("provider-key").value="";
   $("provider-key-label").hidden=name==="bedrock";
   $("provider-help").textContent=name==="bedrock"?"Uses the installation's Bedrock inference role. Choose Chat Completions-compatible model IDs.":"Enter a restricted API key issued by "+providerNames[name]+". Connect first, then discover models.";
@@ -318,7 +320,7 @@ function renderAi(live,power){
   $("save-provider").disabled=!editable;$("save-ai-limits").disabled=!editable;
   const list=$("provider-list");list.replaceChildren();
   for(const [name,item] of Object.entries(ai.providers)){
-    const row=element("div","","job");row.append(element("h3",providerNames[name]||name),element("p",item.models.join(", ")||"No models selected"));
+    const row=element("div","","job");row.append(element("h3",providerNames[name]||name),element("p",item.models.join(", ")||"No models selected"),element("p","Reserved-token allowance: "+(item.daily_reserved_tokens?item.daily_reserved_tokens.toLocaleString():"unlimited")+" / day · "+(item.monthly_reserved_tokens?item.monthly_reserved_tokens.toLocaleString():"unlimited")+" / month"));
     const edit=element("button","Edit"),discover=element("button","Discover models"),remove=element("button","Disconnect","danger");
     for(const b of [edit,discover,remove])b.disabled=!editable;
     edit.onclick=()=>{$("provider-name").value=name;loadProviderForm();$("provider-form").scrollIntoView({block:"start"});};
@@ -335,17 +337,18 @@ function renderAi(live,power){
   }
   renderDiscovered();
   const usage=state.ai_usage;
-  const summary=usage?Object.entries(usage.providers||{}).map(([name,v])=>providerNames[name]+": "+v.requests+" requests · "+v.reported_input_tokens+" input / "+v.reported_output_tokens+" output tokens · "+v.throttled+" upstream throttles ("+v.reported_requests+" requests reported token usage)").join("\n")||"No usage recorded":"Usage refreshes while the workspace is running.";
+  const summary=usage?Object.entries(usage.providers||{}).map(([name,v])=>providerNames[name]+": "+v.requests+" requests · "+v.reported_input_tokens+" input / "+v.reported_output_tokens+" output tokens · "+v.throttled+" upstream throttles ("+v.reported_requests+" requests reported token usage) · "+v.reserved_tokens.toLocaleString()+" reserved this month"+(usage.day===new Date().toISOString().slice(0,10)&&Number.isInteger(v.daily_reserved_tokens)?" · "+v.daily_reserved_tokens.toLocaleString()+" reserved today":"")).join("\n")||"No usage recorded":"Usage refreshes while the workspace is running.";
   $("managed-usage").textContent=summary;
   $("ai-usage").textContent=summary;
 }
 $("provider-name").onchange=loadProviderForm;
+$("suggest-ai-allowance").onclick=()=>{$("provider-daily").value=1000000;$("provider-monthly").value=5000000;$("provider-output").value=Math.min(Number($("provider-output").value)||4096,4096);};
 $("add-discovered").onclick=()=>{const field=$("provider-models"),selected=$("discovered-models").value;if(selected)field.value=[...new Set([...field.value.split(",").map(s=>s.trim()).filter(Boolean),selected])].join(", ");};
 $("provider-form").onsubmit=e=>{
  e.preventDefault();const next=aiConfig(),name=$("provider-name").value,input=$("provider-key"),key=input.value.trim()||null;
  input.value="";const models=[...new Set($("provider-models").value.split(",").map(s=>s.trim()).filter(Boolean))];
  if(name!=="bedrock"&&!next.providers[name]&&!key){notice("Enter a key to connect this provider.");return;}
- next.providers[name]={models,context:Number($("provider-context").value),output:Number($("provider-output").value)};
+ next.providers[name]={models,context:Number($("provider-context").value),output:Number($("provider-output").value),daily_reserved_tokens:Number($("provider-daily").value),monthly_reserved_tokens:Number($("provider-monthly").value)};
  if((!next.default||next.default.startsWith(name+"/")&&!models.includes(next.default.slice(name.length+1))))next.default=models.length?name+"/"+models[0]:null;
  sendAi(next,name!=="bedrock"&&key?name:null,name!=="bedrock"?key:null);
 };

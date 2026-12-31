@@ -410,6 +410,12 @@ class Workspace:
                 fields=("requests","throttled","reserved_tokens","reported_input_tokens","reported_output_tokens","reported_requests")
                 if isinstance(rows,dict) and usage.get("month") and re.fullmatch(r"[0-9]{4}-[0-9]{2}",str(usage["month"])):
                     safe["ai_usage"]={"month":usage["month"],"providers":{name:{k:row[k] for k in fields} for name,row in rows.items() if name in PROVIDERS and isinstance(row,dict) and all(type(row.get(k)) is int and 0<=row[k]<=10**15 for k in fields)}}
+                    day=usage.get("day")
+                    if isinstance(day,str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day) and day[:7]==usage["month"]:
+                        safe["ai_usage"]["day"]=day
+                        for name,row in safe["ai_usage"]["providers"].items():
+                            count=rows[name].get("daily_reserved_tokens")
+                            if type(count) is int and 0<=count<=row["reserved_tokens"]:row["daily_reserved_tokens"]=count
             return safe,command_id
         except (ValueError,TypeError,KeyError):
             return False,command_id
