@@ -23,6 +23,7 @@ def checked_json(path,max_size=4096,owner=None):
 def activity():
     out={"known":False,"idle":False,"completed":0,"agents":0,"previews":0}
     try:
+        if not effective(read_policy())["docker"]:return out
         uid=pwd.getpwnam("dev").pw_uid
         data=checked_json(ACTIVITY,owner=uid)
         now=int(time.time())
@@ -64,6 +65,12 @@ def activity():
                 )
                 if not baseline:return out
             except FileNotFoundError:continue
+        # Disabled OpenCode needs no session probe, but only if the managed
+        # service is confirmed inactive and the process/connection checks passed.
+        if not effective(read_policy())["opencode"]:
+            if subprocess.run(["systemctl","is-active","--quiet","dev-opencode"],timeout=5).returncode==3:
+                out["idle"]=True
+            return out
         # OpenCode V2: list all sessions and verify each server-side agent is
         # idle via the documented wait operation. Limit to a complete bounded
         # inventory; a timeout, pagination, unsupported API or unknown state

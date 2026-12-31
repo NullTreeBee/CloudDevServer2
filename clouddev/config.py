@@ -31,14 +31,8 @@ class WorkspaceConfig:
     idle_minutes: int = 0
     hourly_compute_cents: int = 0
     notify_agent_completion: bool = False
-    enable_vscode: bool = True
-    enable_docker: bool = True
-    enable_development_hub: bool = True
-    auto_install_codex: bool = True
-    enable_price_lookup: bool = True
-    enable_sizing_advice: bool = True
-    diagnostic_interval_minutes: int = 5
-    gp3_monthly_mills_per_gib: int = 0  # optional USD rate * 1000; zero = unknown
+    diagnostic_interval_minutes: int = 5  # 0 = manual unless idle/notification policy requires diagnostics
+    gp3_monthly_mills_per_gib: int = 0  # optional USD price * 1000
 
     def __post_init__(self):
         for name in ("region", "bedrock_region"):
@@ -67,20 +61,11 @@ class WorkspaceConfig:
         whole("idle_minutes", self.idle_minutes, 0, 240)
         if 0 < self.idle_minutes < 15: raise ValueError("Idle stop must be at least 15 minutes")
         whole("hourly_compute_cents", self.hourly_compute_cents, 0, 100000)
-        for name in ("notify_agent_completion", "enable_vscode", "enable_docker",
-                     "enable_development_hub", "auto_install_codex",
-                     "enable_price_lookup", "enable_sizing_advice"):
-            if type(getattr(self, name)) is not bool:
-                raise ValueError(f"{name} must be a boolean")
         whole("diagnostic_interval_minutes", self.diagnostic_interval_minutes, 0, 120)
         if 0 < self.diagnostic_interval_minutes < 5:
             raise ValueError("Automatic diagnostics must be at least 5 minutes apart")
-        if self.idle_minutes and (not self.enable_development_hub or not self.enable_docker
-                                  or self.diagnostic_interval_minutes != 5):
-            raise ValueError("Idle stop needs the development hub, Docker and 5-minute diagnostics")
-        if self.notify_agent_completion and (not self.enable_development_hub or not self.diagnostic_interval_minutes):
-            raise ValueError("Agent notifications need the development hub and automatic diagnostics")
         whole("gp3_monthly_mills_per_gib", self.gp3_monthly_mills_per_gib, 0, 10000)
+        if type(self.notify_agent_completion) is not bool: raise ValueError("Invalid notification setting")
 
     @classmethod
     def from_dict(cls, value):
@@ -94,10 +79,3 @@ class WorkspaceConfig:
 
     def to_dict(self):
         return asdict(self)
-
-
-def service_features(config):
-    """Old state without flags retains today's installed services."""
-    return {**{name: config.get(name, True) for name in
-            ("enable_vscode", "enable_docker", "enable_development_hub")},
-            "agent_concurrency": config.get("agent_concurrency",1)}

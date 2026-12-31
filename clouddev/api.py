@@ -96,7 +96,14 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
                 proposed = {"snapshot_id": data.get("snapshot_id")}
             elif data.get("action")=="delete-retained-volume":
                 proposed={"volume_id":data.get("volume_id")}
+            elif data.get("action") == "configure-infrastructure":
+                if set(data)!={"id","action","config"}:raise ValueError("Invalid infrastructure settings request")
+                proposed={"settings":proposed}
+            elif data.get("action") == "configure-features":
+                if set(data)!={"id","action","config"}:raise ValueError("Invalid feature settings request")
             elif proposed is not None:
+                if data.get("action")=="configure" and isinstance(proposed,dict):
+                    proposed={**{k:state["config"][k] for k in ("diagnostic_interval_minutes","gp3_monthly_mills_per_gib") if k in state["config"]},**proposed}
                 proposed = WorkspaceConfig.from_dict(proposed).to_dict()
                 if proposed["region"] != region or proposed["bedrock_region"] != region:
                     raise ValueError("This installation supports its own AWS region only")

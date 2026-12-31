@@ -38,7 +38,7 @@ def should_wake_updater(state,now):
     from clouddev.state import active
     job=active(state)
     if not job or state.get("stop_requested") or job["action"] not in {
-            "update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
+            "update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
         return False
     return job["status"] in {"queued","running"} or (job["status"]=="awaiting-approval" and
         (now-datetime.fromisoformat(job["created"])).total_seconds()>1800)
@@ -83,7 +83,7 @@ def runner_handler(event, context):
         updated = copy.deepcopy(state)
         updated["runner_error"] = "AWS reconciliation failed; check the management logs."
         job = active(updated)
-        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure"}:
+        if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
             job["error"] = "Reconciliation failed; will retry safely."
         if updated != state:
             try:

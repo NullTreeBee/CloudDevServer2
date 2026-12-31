@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 def discover(provider,region):
+    if not effective(read_policy())["managed_ai"]:raise ValueError("Managed AI disabled in feature policy")
     data=json.loads(Path("/etc/clouddev2-ai/gateway.json").read_text())
     if provider not in data["config"]["providers"]:raise ValueError("Provider not configured")
     if provider=="bedrock":

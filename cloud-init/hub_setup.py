@@ -34,7 +34,7 @@ def install():
     version=hashlib.sha256(HUB_BUNDLE.encode()).hexdigest()[:16]
     target=ROOT/("hub-"+version)
     target.mkdir(mode=0o755,exist_ok=True)
-    if set(contents)!={"server.py","gitops.py","agents.py","previews.py","github_login.py","index.html","style.css","app.js","files.py"}:
+    if set(contents)!={"server.py","gitops.py","agents.py","previews.py","github_login.py","index.html","style.css","app.js","files.py","features.py"}:
         raise ValueError("Unexpected hub bundle")
     for name,content in contents.items():
         atomic(target/name,content.encode())
@@ -57,6 +57,8 @@ def install():
             if (time.time()-data["at"]>60 or data["agents"] or data["previews"] or data["git_busy"]):
                 raise ValueError("Hub is busy or activity is unknown")
         except (OSError,KeyError,TypeError):raise ValueError("Hub activity is unknown")
+    flags=effective(read_policy())
+    enabled=flags["files"] or flags["hub"]
     try:
         atomic(DROP,("[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I "+str(target)+"/server.py\n"
             "Environment=HOME=/srv/dev/home\nEnvironment=AWS_EC2_METADATA_DISABLED=true\n"
@@ -64,6 +66,11 @@ def install():
             "Environment=DOCKER_HOST=unix:///run/user/2000/docker.sock\n"
             "ReadWritePaths=/srv/dev/home\nWorkingDirectory=/srv/dev/home/workspace\n").encode())
         command("systemctl","daemon-reload")
+        if not enabled:
+            command("systemctl","disable","--now","dev-files")
+            feature_routes(read_policy())
+            print("hub "+version)
+            return
         command("systemctl","restart","dev-files")
         ready=False
         for _ in range(30):
@@ -74,20 +81,19 @@ def install():
                     # Distinguish upgraded hub from original files via preview listener.
                     import socket
                     try:
-                        with socket.create_connection(("127.0.0.1",8095),timeout=1):pass
+                        if flags["previews"]:
+                            with socket.create_connection(("127.0.0.1",8095),timeout=1):pass
                         ready=True;break
                     except OSError:pass
             except OSError:pass
             time.sleep(1)
         if not ready:raise ValueError("Hub did not become ready")
-        status=json.loads(subprocess.check_output(["tailscale","status","--json"],timeout=10))
-        if status.get("BackendState")=="Running" and "tag:clouddev2-server" in (status.get("Self",{}).get("Tags") or []):
-            for port in range(8448,8452):
-                command("tailscale","serve","--bg",f"--https={port}",f"http://127.0.0.1:{8092+port-8448}")
+        feature_routes(read_policy())
     except Exception:
         if old is None:DROP.unlink(missing_ok=True)
         else:atomic(DROP,old)
-        command("systemctl","daemon-reload");command("systemctl","restart","dev-files")
+        command("systemctl","daemon-reload")
+        if enabled:command("systemctl","restart","dev-files")
         raise
     print("hub "+version)
 

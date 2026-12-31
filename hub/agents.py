@@ -30,7 +30,7 @@ def save_json(path, data):
 
 class AgentManager:
     def __init__(self, projects, state_dir, argv=None, max_active=MAX_ACTIVE):
-        if type(max_active) is not int or not 1<=max_active<=MAX_ACTIVE:raise ValueError("Invalid agent limit")
+        if type(max_active) is not int or not 1<=max_active<=MAX_ACTIVE:raise ValueError("Invalid active agent limit")
         self.max_active=max_active
         self.projects=projects
         self.path=Path(state_dir)/"agents.json"
@@ -270,7 +270,7 @@ class AgentManager:
             if active and review:raise ValueError("Finish the current turn before reviewing")
             if active and not turn:raise ValueError("Wait for the turn to start")
             if not active:
-                if len(self.busy_paths())>=self.max_active:raise ValueError(f"{self.max_active} active agent(s) is the configured workspace limit")
+                if len(self.busy_paths())>=self.max_active:raise ValueError(f"Active agent limit ({self.max_active}) reached")
                 if row["project"] in self.busy_paths():raise ValueError("Another agent is active in this project; create a worktree")
                 row["status"]="starting";row["unread"]=False
             self.append(row,"\nYou: "+text+"\n\nCodex: ")

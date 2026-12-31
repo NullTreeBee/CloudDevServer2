@@ -70,6 +70,75 @@ class Providers(unittest.TestCase):
             clock[0]=61;meter.begin("gemini",4000,limits);meter.end("gemini",200,4000)
             self.assertEqual(json.loads((Path(temp)/"usage.json").read_text())["providers"]["openai"]["reported_input_tokens"],42)
 
+    def test_allowance_validation_and_legacy_update(self):
+        old=config();old["providers"]["gemini"].update(daily_reserved_tokens=50000,monthly_reserved_tokens=250000)
+        self.assertEqual(proposal(old,config(),None,False)["config"],old)
+        new=copy.deepcopy(old);new["providers"]["gemini"]["daily_reserved_tokens"]=0
+        self.assertEqual(proposal(old,new,None,False)["config"],new)
+        for value in (-1,True,1000000001,"100"):
+            invalid=copy.deepcopy(old);invalid["providers"]["gemini"]["daily_reserved_tokens"]=value
+            with self.assertRaises(ValueError):validate(invalid)
+
+    def test_allowance_reserved_before_dispatch_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"usage.json";cfg=config()
+            cfg["providers"]["gemini"].update(daily_reserved_tokens=10000,monthly_reserved_tokens=15000)
+            meter=gateway.Meter(path)
+            reservation=meter.begin("gemini",7000,cfg)
+            self.assertEqual(json.loads(path.read_text())["providers"]["gemini"]["reserved_tokens"],7000)
+            # Model request fails: attempted calls are not refunded.
+            meter.end("gemini",502,7000,reservation_month=reservation)
+            after=gateway.Meter(path)
+            with self.assertRaises(gateway.AllowanceExceeded):after.begin("gemini",3001,cfg)
+            after.begin("gemini",3000,cfg)
+            with self.assertRaises(gateway.AllowanceExceeded):after.begin("gemini",1,cfg)
+            self.assertEqual(json.loads(path.read_text())["providers"]["gemini"]["daily_reserved_tokens"],10000)
+            after.begin("openai",4000,cfg) # independent provider
+
+    def test_allowance_UTC_rollover_and_no_double_count(self):
+        import datetime
+        def epoch(y,m,d):return datetime.datetime(y,m,d,tzinfo=datetime.timezone.utc).timestamp()
+        wall=[epoch(2026,12,30)]
+        clock=[0]
+        cfg=config();cfg["providers"]["gemini"].update(daily_reserved_tokens=10000,monthly_reserved_tokens=15000)
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"usage.json"
+            meter=gateway.Meter(path,lambda:clock[0],lambda:wall[0])
+            r=meter.begin("gemini",9000,cfg);meter.end("gemini",200,9000,{"prompt_tokens":1,"completion_tokens":2},reservation_month=r)
+            wall[0]=epoch(2026,12,31);clock[0]+=86400
+            with self.assertRaises(gateway.AllowanceExceeded):meter.begin("gemini",6001,cfg)
+            r=meter.begin("gemini",6000,cfg)
+            wall[0]=epoch(2027,1,1);clock[0]+=86400
+            meter.end("gemini",200,6000,{"prompt_tokens":1,"completion_tokens":2},reservation_month=r)
+            meter.begin("gemini",10000,cfg)
+            ledger=json.loads(path.read_text())
+            self.assertEqual(ledger["month"],"2027-01")
+            self.assertEqual(ledger["providers"]["gemini"]["reserved_tokens"],10000)
+            self.assertEqual(ledger["providers"]["gemini"]["reported_requests"],0)
+
+    def test_corrupt_or_unwritable_usage_refuses_reservations(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"usage.json"
+            for broken in ("null","{","{}",'{"month":"2026-12","providers":{"gemini":{}}}'):
+                path.write_text(broken)
+                with self.assertRaises(ValueError):gateway.Meter(path).begin("gemini",10,config())
+            meter=gateway.Meter(Path(temp)/"missing"/"usage.json")
+            with self.assertRaises(OSError):meter.begin("gemini",10,config())
+            self.assertEqual(meter.inflight,0)
+            with self.assertRaises(OSError):meter.begin("gemini",10,config())
+
+    def test_old_monthly_ledger_conservatively_counts_as_today(self):
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/"usage.json"
+            old={k:0 for k in gateway.COUNTERS[:-1]};old["reserved_tokens"]=9000
+            path.write_text(json.dumps({"month":time.strftime("%Y-%m",time.gmtime()),"providers":{"gemini":old}}))
+            cfg=config();cfg["providers"]["gemini"]["daily_reserved_tokens"]=10000
+            meter=gateway.Meter(path)
+            with self.assertRaises(gateway.AllowanceExceeded):meter.begin("gemini",1001,cfg)
+            meter.begin("gemini",1000,cfg)
+            self.assertEqual(json.loads(path.read_text())["providers"]["gemini"]["daily_reserved_tokens"],10000)
+
 class Catalog(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

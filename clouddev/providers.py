@@ -4,6 +4,7 @@ import copy
 
 PROVIDERS={"bedrock":"Amazon Bedrock","gemini":"Google Gemini","openai":"OpenAI",
            "anthropic":"Anthropic","openrouter":"OpenRouter","mistral":"Mistral","deepseek":"DeepSeek"}
+ALLOWANCE_FIELDS={"daily_reserved_tokens","monthly_reserved_tokens"}
 MODEL_PATTERN=r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,190}"
 
 def initial():
@@ -18,8 +19,11 @@ def validate(value):
     if not isinstance(value["providers"],dict) or len(value["providers"])>len(PROVIDERS):
         raise ValueError("Invalid providers")
     for name,settings in value["providers"].items():
-        if name not in PROVIDERS or not isinstance(settings,dict) or set(settings)!={"models","context","output"}:
+        if name not in PROVIDERS or not isinstance(settings,dict) or not {"models","context","output"}<=set(settings)<=({"models","context","output"}|ALLOWANCE_FIELDS):
             raise ValueError("Unsupported provider")
+        for field in ALLOWANCE_FIELDS:
+            if field in settings and (type(settings[field]) is not int or not 0<=settings[field]<=10**9):
+                raise ValueError("Invalid AI token allowance")
         models=settings["models"]
         if not isinstance(models,list) or not 0<=len(models)<=12 or any(not isinstance(m,str) or not re.fullmatch(MODEL_PATTERN,m) for m in models) or len(set(models))!=len(models):
             raise ValueError("Enter valid, unique model IDs")
@@ -43,6 +47,12 @@ def proposal(previous, config, rotate, has_key):
     added=set(config["providers"])-set(previous["providers"])-{"bedrock"}
     if added and added!={rotate}:
         raise ValueError("Connect one external provider at a time with its API key")
+    # Older controllers do not know the allowance fields. Never silently
+    # clear a saved limit merely because their form omitted it.
+    for name,item in config["providers"].items():
+        for field in ALLOWANCE_FIELDS:
+            if field not in item and field in previous["providers"].get(name,{}):
+                item[field]=previous["providers"][name][field]
     return {"config":config,"rotate":rotate}
 
 def managed_config(settings):

@@ -16,11 +16,16 @@ from gitops import Projects
 from agents import AgentManager,save_json
 from previews import Previews,serve
 from github_login import GitHubLogin
+try:
+    from features import effective, read_policy, hub_allowed
+except ModuleNotFoundError:
+    from clouddev.features import effective, read_policy, hub_allowed
 
 HOME=Path(os.environ.get("HOME","/srv/dev/home"))
 PROJECTS=Projects(files.ROOT)
 STATE=HOME/".local/share/clouddev2/hub"
-AGENTS=AgentManager(PROJECTS,STATE,max_active=int(os.environ.get("CLOUDDEV2_AGENT_LIMIT","1")))
+FLAGS=effective(read_policy())
+AGENTS=AgentManager(PROJECTS,STATE,max_active=FLAGS["max_parallel_agents"])
 PREVIEWS=Previews(PROJECTS)
 GITHUB=GitHubLogin(PROJECTS.root)
 LOCK=threading.RLock()
@@ -82,32 +87,42 @@ class Handler(files.Handler):
     def json(self,code,data):return self.send(code,json.dumps(data,ensure_ascii=True),"application/json; charset=utf-8")
     def do_GET(self):
         route,path=self.target()
-        if not route.startswith("/hub"): 
-            if route=="/" and not path:
-                # Existing Files access remains unchanged; Hub links back to it.
-                pass
+        if not route.startswith("/hub"):
+            if not FLAGS["files"]:
+                if self.authorized():return self.json(403,{"error":"Files is disabled in Settings"})
+                return
+            if route=="/app.js" and not FLAGS["vscode"]:
+                if not self.authorized():return
+                return self.send(200,files.SCRIPT.replace("editor.hidden=false","editor.hidden=true"),"text/javascript")
             return super().do_GET()
         if not self.authorized():return
+        if route=="/hub/health":return self.json(200,{"ready":True})
+        if not FLAGS["hub"]:return self.json(403,{"error":"Development Hub is disabled in Settings"})
         try:
             if route in {"/hub","/hub/"}:
                 touch()
                 return self.send(200,(HERE/"index.html").read_text().replace("__ACTION_TOKEN__",files.TOKEN),"text/html; charset=utf-8")
             if route in {"/hub/app.js","/hub/style.css"}:
                 name=route.rsplit("/",1)[1];return self.send(200,(HERE/name).read_text(),"text/javascript" if name.endswith(".js") else "text/css")
-            if route=="/hub/health":return self.json(200,{"ready":True})
-            if route=="/hub/projects":
-                touch();return self.json(200,PROJECTS.list())
-            if route=="/hub/project":
-                touch();return self.json(200,PROJECTS.status(path))
+            if route in {"/hub/projects","/hub/project"}:
+                if not FLAGS["projects"]:return self.json(403,{"error":"Projects is disabled in Settings"})
+                touch()
+                return self.json(200,PROJECTS.list() if route=="/hub/projects" else PROJECTS.status(path))
             if route=="/hub/status":
-                with LOCK:jobs=list(JOBS.values())
-                return self.json(200,AGENTS.snapshot(path)|{"jobs":jobs,"previews":PREVIEWS.snapshot(),"hold_until":HOLD_UNTIL,"github":GITHUB.snapshot()})
+                with LOCK:jobs=list(JOBS.values()) if FLAGS["projects"] else []
+                agents=AGENTS.snapshot(path) if FLAGS["codex"] and FLAGS["projects"] else {"agents":[],"approvals":[],"completed":0}
+                return self.json(200,agents|{"features":FLAGS,"jobs":jobs,"previews":PREVIEWS.snapshot() if FLAGS["previews"] else [],"hold_until":HOLD_UNTIL,"github":GITHUB.snapshot() if FLAGS["github_login"] else {}})
             return self.send(404,"Not found")
         except (ValueError,OSError) as e:return self.json(400,{"error":str(e)[:3000]})
     def do_POST(self):
         route,_=self.target()
-        if route!="/hub/action":return super().do_POST()
+        if route!="/hub/action":
+            if route.startswith("/hub") or not FLAGS["files"]:
+                if self.authorized():return self.json(403,{"error":"Operation disabled or unavailable"})
+                return
+            return super().do_POST()
         if not self.authorized():return
+        if not FLAGS["hub"]:return self.json(403,{"error":"Development Hub is disabled in Settings"})
         if not hmac.compare_digest(self.headers_get("X-CloudDev-File-Action"),files.TOKEN):
             return self.json(403,{"error":"Reload the hub and try again"})
         try:
@@ -116,10 +131,18 @@ class Handler(files.Handler):
             if not 0<length<=65536:raise ValueError("Invalid request size")
             d=json.loads(self.rfile.read(length))
             if not isinstance(d,dict):raise ValueError("Invalid request")
-            action=d.get("action");project=d.get("project");touch()
+            action=d.get("action");project=d.get("project")
+            if not isinstance(action,str) or not hub_allowed(FLAGS,action):
+                return self.json(403,{"error":"Feature disabled in Settings"})
+            touch()
             return self.json(200,self.perform(action,project,d))
         except (ValueError,OSError,KeyError,TypeError) as e:return self.json(400,{"error":str(e)[:3000]})
         except Exception:return self.json(500,{"error":"Operation failed; check workspace status"})
+    def mutation(self,method):
+        if not FLAGS["files"]:
+            if self.authorized():return self.json(403,{"error":"Files is disabled in Settings"})
+            return
+        return super().mutation(method)
     def perform(self,action,p,d):
         global HOLD_UNTIL
         if action=="clone":return background("clone:"+str(d.get("name")),"clone",lambda:PROJECTS.clone(d.get("url"),d.get("name")))
@@ -162,6 +185,6 @@ class Handler(files.Handler):
 
 if __name__=="__main__":
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
-    serve(PREVIEWS)
+    if FLAGS["previews"]:serve(PREVIEWS)
     threading.Thread(target=heartbeat,daemon=True).start()
     files.ThreadingHTTPServer(("127.0.0.1",8090),Handler).serve_forever()

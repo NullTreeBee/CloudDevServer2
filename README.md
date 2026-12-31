@@ -37,6 +37,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   concurrent Codex conversations with device sign-in, live progress,
   approvals, steering, interruption, saved history and completion alerts.
   Four private HTTP/API/WebSocket preview slots; optional GitHub device login.
+- **Central Settings:** optional service and feature switches, lean workspace preset, copyable connection directory, AI providers and per-provider daily/monthly managed token allowances, runtime/storage/budget/backup settings, reviewed management-plane controls and cost breakdown. See [Settings and cost-conscious operation](docs/settings-and-costs.md).
 - Cost-aware controls: AWS public compute-price lookup with override, per-session
   estimates, recent resource-based sizing suggestions, model cost comparison,
   conservative opt-in idle stop, keep-awake leases and optional email alerts.
@@ -45,7 +46,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   configurable simultaneous requests, RPM and conservative TPM.
 - On-demand immutable GitHub Release discovery, signed packages with a publisher
   public key pinned by the released installer, and a small private S3 cache.
-  No per-installation signing key. Signed infrastructure releases can adjust log
+  No per-installation signing key. Signed infrastructure releases or approved Settings changes can adjust log
   retention/API throttling with rollback.
 - Signed imports for the controller shell, management API, lifecycle worker,
   OpenCode and VS Code. Backend code is published to a candidate Lambda
@@ -61,7 +62,7 @@ Read [the installation and acceptance guide](docs/install.md) before introducing
 new AWS resources. Download the generated
 [CloudFormation installer](installer/clouddev2-bootstrap.json) to Files, upload
 it in the AWS CloudFormation console and review the parameters and permissions.
-The installer does not require GitHub credentials or GitHub Actions. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
+The checked-in preview installer does not require GitHub credentials or GitHub Actions, but signed updates require a published installer with a pinned verification key. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
 and Tailscale policy approval are still required.
 
 See [Development Hub setup and workflows](docs/development-hub.md) for phone-first operation, existing V2 upgrades, preview restrictions and acceptance requirements.
@@ -82,7 +83,7 @@ services remain private behind Tailscale.
 ```sh
 python3 -m unittest discover -s tests -v
 python3 tools/build.py
-node --check controller/app.js
+node --input-type=module --check < controller/app.js
 node --check hub/app.js
 bash -n cloud-init/bootstrap.sh
 ```
