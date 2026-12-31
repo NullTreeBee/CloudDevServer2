@@ -45,6 +45,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await page.getByText("https://example.tail123.ts.net:8445/",{exact:true}).isVisible(),true);
   await page.getByRole("button",{name:"Lean workspace"}).click();
   assert.equal(await page.locator('#feature-form [name="vscode"]').isChecked(),false);
+  assert.equal(await page.locator('#feature-form [name="docker"]').isChecked(),false);
   assert.equal(await page.locator('#feature-form [name="opencode"]').isChecked(),true);
   await page.getByRole("button",{name:"Review feature changes"}).click();
   await page.getByRole("button",{name:"Approve plan"}).waitFor();
@@ -59,7 +60,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await page.locator('#links').getByRole("link",{name:"VS Code",exact:true}).count(),0);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
   await page.getByRole("heading",{name:"Costs and savings"}).waitFor();
-  assert.equal(await page.getByText("$1/month for the customer-managed KMS key",{exact:true}).count(),1);
+  assert.equal(await page.getByText("No per-installation signing key; signed GitHub releases",{exact:true}).count(),1);
   assert.deepEqual(errors,[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.screenshot({path:"/tmp/clouddev2-mobile-test.png",fullPage:true});

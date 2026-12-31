@@ -63,10 +63,19 @@ def feature_units(value):
     return units
 
 
+DOCKER_SERVICE=("runuser","-u","dev","--","env","HOME=/srv/dev/home","XDG_RUNTIME_DIR=/run/user/2000",
+                "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/2000/bus","systemctl","--user")
+
+def feature_docker(enabled):
+    feature_command(*DOCKER_SERVICE,"enable" if enabled else "disable","--now","docker.service")
+    status=subprocess.run([*DOCKER_SERVICE,"is-active","--quiet","docker.service"],timeout=10).returncode
+    if status!=(0 if enabled else 3):raise ValueError("Rootless Docker service did not reconcile")
+
 def feature_services(value, restart_hub=False):
+    feature_docker(effective(value)["docker"])
     units = feature_units(value)
     # Stop disabled units before restoring enabled ones. No SSH, tailscaled,
-    # runtime guard, SSM, security, Docker or user files are changed.
+    # runtime guard, SSM, security or user files are changed.
     for unit, enabled in units.items():
         if not enabled:
             feature_command("systemctl", "disable", "--now", unit)
@@ -109,7 +118,7 @@ def apply_features(value):
     except (FileNotFoundError,ValueError):previous_verified=None
     # Any hub-specific change can interrupt a turn or preview. Refuse rather
     # than kill a managed task; the operator can stop it and retry.
-    hub_keys = ("hub", "files", "projects", "codex", "previews", "github_login", "max_parallel_agents", "cost_insights", "vscode")
+    hub_keys = ("hub", "files", "projects", "codex", "previews", "github_login", "max_parallel_agents", "cost_insights", "vscode", "docker")
     restart = any(old[k] != value[k] for k in hub_keys)
     # If SSM was interrupted after writing policy but before restarting the
     # listener, a replay must not mistake the policy file for applied state.

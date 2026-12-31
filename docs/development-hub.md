@@ -154,3 +154,13 @@ by the sandbox restrictions of the test host. The pinned workspace package
 certificates/ACLs, SNS email and actual iPhone browser behavior still require
 acceptance on a disposable V2 installation. Never disable the Codex sandbox
 just to make a test pass.
+
+## Phone settings: optional services and cost controls
+
+See [Settings and cost-conscious operation](settings-and-costs.md) for the
+single approved feature policy, rootless Docker, diagnostic frequency, pricing
+overrides, AI usage allowances and mobile connection directory. Systemd service
+changes preserve data but can interrupt workloads. Stop active containers
+before disabling Docker. Idle detection pauses when Docker or Hub is disabled.
+The separately approved feature policy is saved while stopped or reconciled
+live; it is not part of the older workspace configuration form.

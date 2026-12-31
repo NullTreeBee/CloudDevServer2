@@ -44,9 +44,10 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
 - Phone-based provider setup for Bedrock, Gemini, OpenAI, Anthropic, OpenRouter,
   Mistral and DeepSeek; model discovery, default model, protected credentials,
   configurable simultaneous requests, RPM and conservative TPM.
-- Automatic signed catalogue discovery using an installation-managed KMS
-  signing key, with an explicitly authorized publisher. Signed infrastructure
-  releases or reviewed Settings changes can adjust log retention and API throttling with rollback.
+- On-demand immutable GitHub Release discovery, signed packages with a publisher
+  public key pinned by the released installer, and a small private S3 cache.
+  No per-installation signing key. Signed infrastructure releases or approved Settings changes can adjust log
+  retention/API throttling with rollback.
 - Signed imports for the controller shell, management API, lifecycle worker,
   OpenCode and VS Code. Backend code is published to a candidate Lambda
   version and smoke checked before switching its live alias. Prior versions
@@ -61,7 +62,7 @@ Read [the installation and acceptance guide](docs/install.md) before introducing
 new AWS resources. Download the generated
 [CloudFormation installer](installer/clouddev2-bootstrap.json) to Files, upload
 it in the AWS CloudFormation console and review the parameters and permissions.
-The installer does not require GitHub credentials or GitHub Actions. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
+The checked-in preview installer does not require GitHub credentials or GitHub Actions, but signed updates require a published installer with a pinned verification key. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
 and Tailscale policy approval are still required.
 
 See [Development Hub setup and workflows](docs/development-hub.md) for phone-first operation, existing V2 upgrades, preview restrictions and acceptance requirements.
@@ -100,8 +101,11 @@ Managed AI request concurrency is not OpenCode agent-task concurrency; direct
 provider logins bypass the gateway. A compatible model must be selected, and
 external provider billing is separate. The Hub is a separate private browser client, not native ChatGPT-app remote control. The browser file manager covers common
 workspace operations, not full SFTP feature parity. Codex sign-in/session files live on the encrypted workspace disk and may be included in its encrypted snapshots. A scheduled stop powers off running tasks; it cannot extend a hard runtime limit.
-Signed packages must come from a trusted publisher; the phone discovers and
-installs them, but upstream release creation/signing is not automatic.
+Signed packages must come from a trusted publisher. A manual GitHub release
+workflow can prepare a signed draft release; publishing remains a separate
+review step. Released installers have the publisher verification key pinned.
+The checked-in preview installer intentionally has updates disabled until a
+reviewed released installer is used.
 
 The new installation uses a distinct V2 resource namespace. Do not reuse V1's
 identity, role, state, tag or disk. No deployment workflows run automatically.
@@ -111,3 +115,12 @@ identity, role, state, tag or disk. No deployment workflows run automatically.
 Workspace bootstrap, runtime meter, Ergo token helper and corresponding tests
 were adapted from NullTreeBee/CloudDevServer. The runtime/Ergo helpers and tests
 were originally ported from commit 9de0143c059a08cfec70ad7508092b3b78eb7966.
+
+### Optional features and cost settings
+The mobile Settings page contains service controls, diagnostics and pricing policies, budget
+and backup options, an optional lightweight configuration, and the verified installation's
+connection addresses. Optional service changes are reconciled at the next controller start.
+See [the Development Hub settings guide](docs/development-hub.md#phone-settings-optional-services-and-cost-controls).
+
+See [the indicative resource-by-resource cost breakdown](docs/costs.md) for
+planning estimates and usage-dependent charges.

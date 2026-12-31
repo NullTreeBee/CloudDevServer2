@@ -31,6 +31,8 @@ class WorkspaceConfig:
     idle_minutes: int = 0
     hourly_compute_cents: int = 0
     notify_agent_completion: bool = False
+    diagnostic_interval_minutes: int = 5  # 0 = manual unless idle/notification policy requires diagnostics
+    gp3_monthly_mills_per_gib: int = 0  # optional USD price * 1000
 
     def __post_init__(self):
         for name in ("region", "bedrock_region"):
@@ -59,6 +61,10 @@ class WorkspaceConfig:
         whole("idle_minutes", self.idle_minutes, 0, 240)
         if 0 < self.idle_minutes < 15: raise ValueError("Idle stop must be at least 15 minutes")
         whole("hourly_compute_cents", self.hourly_compute_cents, 0, 100000)
+        whole("diagnostic_interval_minutes", self.diagnostic_interval_minutes, 0, 120)
+        if 0 < self.diagnostic_interval_minutes < 5:
+            raise ValueError("Automatic diagnostics must be at least 5 minutes apart")
+        whole("gp3_monthly_mills_per_gib", self.gp3_monthly_mills_per_gib, 0, 10000)
         if type(self.notify_agent_completion) is not bool: raise ValueError("Invalid notification setting")
 
     @classmethod

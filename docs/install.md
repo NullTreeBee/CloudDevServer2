@@ -6,7 +6,10 @@ an explicit spending limit and authorization. It does not modify V1.
 
 ## One-time setup
 
-1. Download `installer/clouddev2-bootstrap.json` to the phone's Files app.
+1. Download `clouddev2-bootstrap.json` from the project's reviewed immutable
+   GitHub Release to the phone's Files app. The source-generated preview in
+   `installer/` can install a sandbox, but intentionally has signed updates
+   disabled until a publisher key is pinned.
 2. Sign in to AWS in Safari, open CloudFormation and choose the desired region
    (the initial intended target is Europe (London), eu-west-2).
 3. Create stack → with new resources → Upload a template file → choose the JSON
@@ -16,10 +19,11 @@ an explicit spending limit and authorization. It does not modify V1.
    and cost-alert email. Leave AllowBedrock enabled if you want optional AWS
    model access (no inference is called just by installing). Turn it off if
    you only want external providers. Installation ID, Ubuntu 24.04 x64 AMI
-   and the AWS-managed RSA signing key are selected automatically.
+   are selected automatically. The published installer already pins the trusted
+   publisher public key; no AWS signing key or key parameter is needed.
 5. Review all IAM capabilities, resource creation and estimated costs before
    submitting. This creates persistent billable EBS storage, a DynamoDB table,
-   release bucket, monthly billed KMS signing key and other serverless services even before creating EC2.
+   small private release staging bucket and other serverless services even before creating EC2.
    AWS Budgets emails are alerts, not hard spending caps.
 6. Wait for CREATE_COMPLETE. Open Outputs → ControllerURL. Complete the Cognito
    invitation, temporary password change and authenticator-app MFA enrollment.
@@ -167,15 +171,38 @@ No automatic cross-provider fallback is enabled.
 
 ## Signed software and infrastructure releases
 
-The installer creates a dedicated non-exportable KMS RSA-3072 signing key.
-Only a separately authorized publisher can sign releases; the controller,
-runner and workspace cannot sign. The stack outputs ReleaseKeyArn,
-ReleaseBucket and the optional scoped PublisherPolicyArn. An AWS administrator
-can authorize a trusted publisher with that policy. For a private installation,
-the owner can publish from authorized AWS CloudShell or another trusted host,
-without storing a private signing key or AWS credentials in the dev workspace.
+GitHub Releases is the distribution channel, not a runtime dependency. The
+publisher generates one RSA-3072/4096 signing identity and safeguards the
+private key outside the development workspace. The release builder embeds only
+the public key in the installation template and signs versioned package
+manifests. There is no dedicated KMS key or AWS publisher IAM policy.
 
-A publisher creates a manifest such as:
+**One-time publisher preparation** (not required per installation):
+
+1. Enable release immutability in the repository's GitHub settings.
+2. Provision a publisher RSA private key in a trusted environment, not a
+   workspace or agent-writable checkout. For the optional manual Actions
+   workflow, save the PEM as the protected repository secret
+   `CLOUDDEV2_RELEASE_SIGNING_KEY`. Do not print or commit it. Restrict write
+   and workflow access to trusted publishers; protect main if available.
+3. Run **Prepare signed release** on main from the phone with the chosen
+   semantic version. It tests the source, generates the signed assets and
+   matching installer, then creates a *draft* GitHub Release with a fixed
+   tag. Review and publish it with immutability enabled. It does not deploy AWS.
+   If publication preparation fails after tag creation, review the tag and
+   draft before retrying; do not overwrite an existing version.
+
+A trusted publisher may also prepare assets without GitHub Actions:
+
+```sh
+python3 tools/publish-release.py --version 2.1.0 --key /secure/path/publisher.pem
+```
+
+The first command is a dry run; the second creates the local signed catalogue,
+controller/API/runner packages and installer in `dist/github-release/`.
+Attach the produced JSON files to the reviewed immutable release `v2.1.0`.
+No AWS APIs are used. Use `--manifest release.json` for custom component
+entries; for example:
 
 ```json
 {"version":"2.1.0","releases":[
@@ -186,23 +213,40 @@ A publisher creates a manifest such as:
 ]}
 ```
 
-The manifest is the complete catalogue to publish. Dry-run first; publish only
-from a reviewed source checkout with the stack's own outputs:
+For OpenCode, VS Code or Codex, use component `opencode`, `code-server` or
+`codex` with `tool_version` and verified lowercase SHA-256 of the exact upstream
+Linux x64 archive (Codex: `codex-package-x86_64-unknown-linux-musl.tar.gz`
+from the exact `rust-vVERSION` release). Do not sign a hash you have not verified.
 
-```sh
-python3 tools/publish-release.py --manifest release.json
-python3 tools/publish-release.py --manifest release.json --region eu-west-2 --bucket YOUR_RELEASE_BUCKET --key YOUR_RELEASE_KEY_ARN --publish
-```
+**Phone updates:** for a private repository, create a fine-grained, expiring token
+scoped to the release repository with **Contents: Read-only**. Save it under
+Maintenance → Private GitHub release access. It lives only in standard
+encrypted Parameter Store and can be removed there. Never use the developer
+workspace's GitHub token, a classic broad PAT, or an AWS access key. The API
+validates repository access before saving but cannot independently determine
+every permission you selected. For a public release repository no token is needed.
 
-For OpenCode, VS Code or Codex, use component `opencode`, `code-server` or `codex` with
-`tool_version` and the verified lowercase SHA-256 of the exact upstream Linux
-x64 archive (Codex uses `codex-package-x86_64-unknown-linux-musl.tar.gz` from the exact `rust-vVERSION` release). The publisher verifies all signatures and uploads content-addressed
-packages before the signed catalogue. It does not activate anything.
+Use **Maintenance → Check for updates → Review update → Approve plan**. The
+controller downloads the latest immutable stable release catalogue from the
+installer-pinned repository, rejects mismatched tag, checksum or publisher
+signature, and stages only the selected signed bundle. The staged package is
+verified again before activation and retained for rollback. Manual signed file
+import works without GitHub. Already installed applications do not contact
+GitHub when opened. Removing GitHub access or losing connectivity does not
+stop the controller or EC2 controls.
 
-On the phone, open **Maintenance → Check for updates**. The catalogue is
-verified and discovered automatically when opening Maintenance. Review and
-approve each signed release; manual signed-file import also remains available.
-The backend updater publishes versioned API/runner candidates, performs health
+Existing preview installations need a separately reviewed stack update using
+the published installer. The old AWS KMS resource was deliberately retained,
+so removal from the template does not automatically delete it or stop its
+billing; inspect existing signed releases and recoverability before scheduling
+old key deletion. Old releases signed with a different key cannot be reused
+without a verified transition. Do not modify a deployed stack or old key
+without explicit review. Publisher key rotation also needs a reviewed installer
+update; the application never accepts a new trust key from an ordinary package.
+
+The one-minute lifecycle worker wakes the separate updater only for active
+update jobs (including expiry of old review plans). The backend updater
+publishes versioned API/runner candidates, performs health
 checks and switches aliases; recovery provides rollback. Workspace tool
 updates verify the upstream archive hash, restart the tool and attempt
 rollback on failure. Compute rebuild installs bundled OpenCode/VS Code versions; Codex preserves the verified selection in the persistent home. New Codex versions are selected atomically for new CLI sessions; the current running CLI/daemon may need to exit or restart to use them. A prior signed Codex release can reselect its retained package.

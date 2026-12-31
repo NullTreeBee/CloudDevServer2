@@ -6,14 +6,15 @@ DEFAULT = {
     "opencode": True, "vscode": True, "files": True, "hub": True,
     "projects": True, "codex": True, "previews": True, "github_login": True,
     "managed_ai": True, "cost_insights": True, "usage_display": True,
-    "max_parallel_agents": 8,
+    "max_parallel_agents": 8, "docker": True, "sizing_advice": True,
 }
 POLICY = Path("/etc/clouddev2/features.json")
 
 
 def validate_features(value):
-    if not isinstance(value, dict) or set(value) != set(DEFAULT):
+    if not isinstance(value, dict) or not set(DEFAULT)-{"docker","sizing_advice"} <= set(value) <= set(DEFAULT):
         raise ValueError("Supply exactly the supported feature settings")
+    value = {**DEFAULT, **value}
     if any(type(value[k]) is not bool for k in DEFAULT if k != "max_parallel_agents"):
         raise ValueError("Feature switches must be booleans")
     if type(value["max_parallel_agents"]) is not int or not 1 <= value["max_parallel_agents"] <= 8:
@@ -32,6 +33,7 @@ def effective(value):
     flags["projects"] = flags["hub"] and flags["projects"]
     flags["previews"] = flags["projects"] and flags["previews"]
     flags["github_login"] = flags["projects"] and flags["github_login"]
+    flags["sizing_advice"] = flags["cost_insights"] and flags["sizing_advice"]
     flags["managed_ai"] = flags["opencode"] and flags["managed_ai"]
     return flags
 

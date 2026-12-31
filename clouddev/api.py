@@ -102,6 +102,8 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             elif data.get("action") == "configure-features":
                 if set(data)!={"id","action","config"}:raise ValueError("Invalid feature settings request")
             elif proposed is not None:
+                if data.get("action")=="configure" and isinstance(proposed,dict):
+                    proposed={**{k:state["config"][k] for k in ("diagnostic_interval_minutes","gp3_monthly_mills_per_gib") if k in state["config"]},**proposed}
                 proposed = WorkspaceConfig.from_dict(proposed).to_dict()
                 if proposed["region"] != region or proposed["bedrock_region"] != region:
                     raise ValueError("This installation supports its own AWS region only")
@@ -130,6 +132,23 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             updated,job=new_request(state,action,job_id,actor,verified,now)
             if updated!=state:store.write(state,updated)
             return error_response(202,{"job":job})
+        if path == "/api/release-source":
+            import re
+            from clouddev.releases import release_token_name
+            if set(data)!={"token"} or secure_parameters is None or releases is None or releases.source is None:
+                raise ValueError("GitHub release source unavailable")
+            name=release_token_name(installation)
+            token=data["token"]
+            if token is None:
+                try:secure_parameters.delete_parameter(Name=name)
+                except Exception as exc:
+                    if getattr(exc,"response",{}).get("Error",{}).get("Code")!="ParameterNotFound":raise
+                return error_response(200,{"connected":False})
+            if not isinstance(token,str) or not re.fullmatch(r"github_pat_[A-Za-z0-9_]{20,500}",token):
+                raise ValueError("Use a fine-grained repository read-only GitHub token")
+            releases.source.check_access(token)
+            secure_parameters.put_parameter(Name=name,Value=token,Type="SecureString",Tier="Standard",Overwrite=True)
+            return error_response(200,{"connected":True})
         if path == "/api/providers":
             import re
             from clouddev.providers import initial,proposal

@@ -23,6 +23,7 @@ def checked_json(path,max_size=4096,owner=None):
 def activity():
     out={"known":False,"idle":False,"completed":0,"agents":0,"previews":0}
     try:
+        if not effective(read_policy())["docker"]:return out
         uid=pwd.getpwnam("dev").pw_uid
         data=checked_json(ACTIVITY,owner=uid)
         now=int(time.time())

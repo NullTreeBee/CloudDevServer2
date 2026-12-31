@@ -27,11 +27,21 @@ def api_handler(event, context):
     env = os.environ
     store = DynamoStore(boto3.client("dynamodb"), env["TABLE"], env["INSTALLATION"])
     from clouddev.releases import from_env
-    releases = from_env(boto3,env)
+    releases = from_env(boto3,env,github=True)
     from clouddev.usage import usage
     metrics = lambda: usage(None, boto3.client("budgets"), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc))
     return route(event, store, default_state(env), env["CLIENT_ID"],
                  datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics)
+
+
+def should_wake_updater(state,now):
+    from clouddev.state import active
+    job=active(state)
+    if not job or state.get("stop_requested") or job["action"] not in {
+            "update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
+        return False
+    return job["status"] in {"queued","running"} or (job["status"]=="awaiting-approval" and
+        (now-datetime.fromisoformat(job["created"])).total_seconds()>1800)
 
 
 def runner_handler(event, context):
@@ -56,6 +66,14 @@ def runner_handler(event, context):
         updated.pop("runner_error", None)
         if updated != state:
             store.write(state, updated)
+        if env.get("UPDATER_FUNCTION") and should_wake_updater(updated,datetime.now(timezone.utc)):
+            try:
+                boto3.client("lambda").invoke(FunctionName=env["UPDATER_FUNCTION"],InvocationType="Event",
+                    Payload=b'{"source":"clouddev2.runner"}')
+            except Exception as exc:
+                # Next scheduled tick rechecks durable state; never weaken the
+                # independent EC2 safety check for an updater dispatch failure.
+                logging.error("Updater dispatch failed (%s)",type(exc).__name__)
     except Conflict:
         # A concurrent approved request will be reconciled on the next tick.
         return {"status": "concurrent-change"}
@@ -82,8 +100,8 @@ def updater_handler(event, context):
     from clouddev.releases import from_env
     from clouddev.updater import step, ACTIONS
     from clouddev.infrastructure import step as infra_step, Controls, ACTIONS as INFRA_ACTIONS
-    if event.get("source")!="aws.events":
-        raise PermissionError("Scheduled invocation required")
+    if event!={"source":"clouddev2.runner"}:
+        raise PermissionError("Lifecycle worker invocation required")
     env=os.environ
     store=DynamoStore(boto3.client("dynamodb"),env["TABLE"],env["INSTALLATION"])
     state=store.read(default_state(env))

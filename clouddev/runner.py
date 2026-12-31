@@ -518,17 +518,18 @@ def step(state, workspace, now):
                 out["compute_price_checked_at"]=iso(now);out["compute_price_identity"]=identity
                 out.pop("compute_price_usd",None);out.pop("compute_alternatives",None)
                 try:
-                    price=workspace.hourly_price(config["region"],config["instance_type"])
-                    if price is not None:out["compute_price_usd"]=price
+                    if not config.get("hourly_compute_cents"):
+                        price=workspace.hourly_price(config["region"],config["instance_type"])
+                        if price is not None:out["compute_price_usd"]=price
                     candidates={}
-                    for size in ("t3a.medium","t3a.large","t3.medium","t3.large"):
+                    for size in (("t3a.medium","t3a.large","t3.medium","t3.large") if flags["sizing_advice"] else ()):
                         if size!=config["instance_type"]:
                             value=workspace.hourly_price(config["region"],size)
                             if value is not None:candidates[size]=value
                     out["compute_alternatives"]=candidates
                 except Exception:pass
                 try:
-                    storage=workspace.gp3_price(config["region"])
+                    storage=workspace.gp3_price(config["region"]) if not config.get("gp3_monthly_mills_per_gib") else None
                     if storage is not None:out["storage_price_usd"]=storage
                 except Exception:pass
         if not active(out) and flags["cost_insights"] and workspace.env.get("PRICE_LOOKUP")=="true":
@@ -544,9 +545,10 @@ def step(state, workspace, now):
                 except Exception:pass
         if not active(out) and iid and power=="running" and workspace.env.get("DIAGNOSTICS_DOCUMENT"):
             last=out.get("diagnostic_attempt_at") or out.get("diagnostic_at")
-            needs_activity=flags["hub"] and (config.get("idle_minutes") or config.get("notify_agent_completion"))
-            diagnostic_interval=300 if needs_activity or flags["usage_display"] or flags["cost_insights"] else 900
-            if out.get("diagnostic_command") or not last or (now-datetime.fromisoformat(last)).total_seconds()>=diagnostic_interval:
+            needs_activity=flags["hub"] and ((flags["docker"] and config.get("idle_minutes")) or (flags["codex"] and config.get("notify_agent_completion")))
+            configured=config.get("diagnostic_interval_minutes",5)
+            diagnostic_interval=300 if needs_activity else max(300 if flags["usage_display"] or flags["cost_insights"] else 900, configured*60)
+            if out.get("diagnostic_command") or ((configured or needs_activity) and (not last or (now-datetime.fromisoformat(last)).total_seconds()>=diagnostic_interval)):
                 result,command=workspace.diagnostics(iid,out.get("diagnostic_command"))
                 if result is None:out["diagnostic_command"]=command
                 else:
@@ -557,7 +559,7 @@ def step(state, workspace, now):
                         out["diagnostic_at"]=iso(now)
                         out["ai_usage"]=result.pop("ai_usage",None)
                         out["diagnostics"]=result
-                        if flags["cost_insights"] and "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
+                        if flags["sizing_advice"] and "memory_used_percent" in result and "load_1m" in result and "memory_total_mib" in result:
                             history=out.get("sizing_samples",[])
                             history=[x for x in history if x.get("type")==config["instance_type"]][-11:]
                             history.append({"type":config["instance_type"],"memory_mib":round(result["memory_used_percent"]*result["memory_total_mib"]/100),"load":result["load_1m"]})
@@ -571,7 +573,7 @@ def step(state, workspace, now):
                                     if workspace.notify_completion(count-previous):out["agent_completion_cursor"]=count
                                 except Exception:pass # notification is best-effort, retry next diagnostic
                             else:out["agent_completion_cursor"]=count
-                        if flags["hub"] and config.get("idle_minutes",0) and activity.get("known") and activity.get("idle") and workspace.env.get("IDLE_DOCUMENT"):
+                        if flags["hub"] and flags["docker"] and config.get("idle_minutes",0) and activity.get("known") and activity.get("idle") and workspace.env.get("IDLE_DOCUMENT"):
                             since=out.setdefault("idle_since",iso(now))
                             if (now-datetime.fromisoformat(since)).total_seconds()>=config["idle_minutes"]*60:
                                 workspace.request_idle_stop(iid)
@@ -778,6 +780,12 @@ def step(state, workspace, now):
                         fail("Could not confirm standard CPU-credit mode; retry before starting")
                         return out
                 workspace.change_budgets(config, desired)
+                if any(desired.get(key)!=config.get(key) for key in ("hourly_compute_cents","gp3_monthly_mills_per_gib","instance_type","region")):
+                    for key in ("compute_price_checked_at","compute_price_identity","compute_price_usd","storage_price_usd","compute_alternatives","sizing_samples"):
+                        out.pop(key,None)
+                if desired.get("diagnostic_interval_minutes",5)!=config.get("diagnostic_interval_minutes",5):
+                    out.pop("diagnostic_attempt_at",None)
+                    out.pop("idle_since",None)
                 out["config"] = desired
                 out["config_revision"] += 1
                 done("Configuration saved")

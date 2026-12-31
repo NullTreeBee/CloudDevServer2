@@ -10,20 +10,18 @@ digraph CloudDevServer {
     api [label="JWT API · live alias\nImmutable recovery API"];
     jobs [label="DynamoDB\nConfiguration + durable jobs"];
     engine [label="EventBridge + Lambda\nScoped runner · live alias"];
-    private [label="Private S3\nSigned catalogue + packages"];
+    private [label="Private S3\nVerified package cache + UI"];
     updater [label="Immutable updater\nCandidate health + rollback
 Log / API controls"];
-    key [label="KMS signing key\nPublisher only signs"];
-    secrets [label="SSM SecureString\nProvider credentials"];
+    secrets [label="SSM SecureString\nProvider + release read tokens"];
     {rank=same; controller; auth;}
-    key -> private [label="Signed releases"];
     api -> secrets [label="Stage credentials"];
     controller -> api [label="Requests"];
     auth -> api [label="Authentication"];
     api -> jobs;
     jobs -> engine;
     engine -> private [label="UI / tool releases"];
-    jobs -> updater;
+    engine -> updater [label="Only during updates"];
     private -> updater [label="Verify signature"];
     updater -> api [label="API alias",constraint=false];
     updater -> engine [label="Runner alias",constraint=false];
@@ -42,6 +40,9 @@ Log / API controls"];
     gateway [label="Local AI gateway\nModel allowlist + rate controls"];
     tools -> gateway;
   }
+  publisher [label="Immutable GitHub Releases\nPublisher signs once; public key pinned",fillcolor="#ffffff"];
+  publisher -> api [label="On-demand verified downloads"];
+  api -> private [label="Stage selected package"];
   models [label="Bedrock · Gemini · OpenAI\nAnthropic · OpenRouter · Mistral · DeepSeek",fillcolor="#ffffff"];
   gateway -> models [label="HTTPS inference"];
   secrets -> gateway [label="Root fixed SSM task"];

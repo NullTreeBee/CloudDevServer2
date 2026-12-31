@@ -12,7 +12,7 @@ An existing installation without saved switches keeps its previous behavior:
 all optional features are initially enabled. Change individual switches, or use
 **Lean workspace** to fill the form with OpenCode, Files, managed AI, and the
 Hub's session/idle tools enabled while disabling VS Code, Projects, managed
-Codex, previews and GitHub sign-in. Lean mode also sets the managed agent limit
+Codex, previews, GitHub sign-in, rootless Docker and sizing advice. Lean mode also sets the managed agent limit
 to one. The preset does not resize the EC2 instance or start an operation; you
 review the changes and approve them separately. **All features** restores the
 default selections.
@@ -26,7 +26,9 @@ default selections.
 | Private previews | Stop serving the four fixed private preview listeners and remove their routes; active assignments must be cleared first. |
 | GitHub sign-in | Disable browser device login, retaining existing Git credentials. |
 | Managed AI gateway | Disable the managed gateway and Bedrock token timer where configured. Requires OpenCode. Provider configuration and encrypted keys are retained. |
-| Cost insights | Stop new price lookups and sizing samples; the cached estimates remain available. |
+| Cost insights | Stop new price lookups and sizing samples; cached estimates remain available. |
+| Sizing advice | Independently stop sizing samples and alternative instance lookups. |
+| Rootless Docker | Stop/disable only the developer’s systemd Docker service. Stop containers first; container data is retained. |
 | AI usage display | Hide the AI usage page and summary. Safety accounting and model request limits continue. |
 | Maximum parallel agents | Enforce 1–8 simultaneous browser-managed Codex turns, with the existing one-turn-per-worktree rule. |
 
@@ -68,9 +70,9 @@ additional unlimited-mode surplus charges. Sustained CPU-intensive builds can
 be throttled after the credit balance is exhausted, so choose a non-burstable
 instance if that is unsuitable.
 
-Settings shows the $1/month KMS release-signing key, provisioned active EBS
+Settings shows provisioned active EBS
 capacity (including the system disk while the instance exists), regional gp3
-list-price estimate when available, hourly compute, monthly configured runtime,
+list-price estimate when available (or a user-supplied override), hourly compute, monthly configured runtime,
 public IPv4 estimates, and retained data volume capacity/estimate if verified.
 Snapshot count is shown separately; incremental snapshot usage cannot be
 inferred from volume size. The AWS budget's reported spend may lag. Prices
@@ -82,7 +84,7 @@ Practical ways to save:
 
 1. Stop compute when finished; optionally set a shorter scheduled stop or enable
    conservative idle stop (minimum 15 minutes). Retain the Hub/session feature
-   for idle detection. Idle stop is paused if the Hub is disabled.
+   for idle detection. Idle stop is paused if the Hub or Docker is disabled.
 2. Choose a smaller compatible instance while stopped if observed resource use
    permits. A T3a medium has less memory than the default instance; verify your
    actual builds and tool usage before permanently switching.
@@ -104,8 +106,15 @@ budget readings are refreshed at most every five minutes while running and
 every fifteen minutes while stopped. When cost and usage displays are disabled
 and no Hub idle/notification policy needs prompt diagnostics, passive diagnostics
 are reduced to fifteen minutes. The safety and lifecycle worker still runs
-every minute. Successful periodic Lambda system logs are suppressed, preserving
-warnings/errors, application logs and durable job history. Old noncurrent
+every minute. Inactive update checks no longer use a separate scheduled worker;
+updates wake the separately privileged updater only when needed. Configure
+manual/less frequent diagnostics in Workspace configuration; idle stop and
+completion notifications still request five-minute diagnostics when enabled.
+Release signing uses an external publisher key pinned by the signed installer,
+so new installs avoid a dedicated KMS signing key charge. The preview installer
+intentionally cannot activate signed releases; use the publisher installer.
+Existing retained legacy signing keys may still incur charges. Successful periodic Lambda system logs are suppressed, preserving
+warnings/errors, application logs and durable job history. Legacy noncurrent
 catalogue object versions expire after 90 days; current catalogues and signed
 release packages needed for rollback are retained.
 

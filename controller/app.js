@@ -66,7 +66,7 @@ function renderJob(job,controls){
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
     }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
-    if(job.action==="configure-features")box.append(element("p","This retains your data. Save open work first: changing service settings may close editor connections. Stop active Hub agents, previews and Git operations before applying. A stopped workspace applies the policy on next start."));
+    if(job.action==="configure-features")box.append(element("p","This retains your data. Save open work and stop active Docker containers first: changing service settings may close editor connections. Stop active Hub agents, previews and Git operations before applying. A stopped workspace applies the policy on next start."));
     if(job.action==="install-hub")box.append(element("p","Installs the bundled, private workspace hub. Stop active agents and previews first. Files remains available if setup fails."));
     if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
@@ -89,20 +89,24 @@ const features = [
  ["previews","Private previews","Enable the four private application preview listeners and routes. Requires Projects."],
  ["github_login","GitHub sign-in","Enable GitHub authentication from the Hub. Existing credentials and SSH Git access are retained."],
  ["managed_ai","Managed AI gateway","Enable configured model providers and the local gateway. Requires OpenCode; direct CLI/provider logins are independent."],
- ["cost_insights","Cost and sizing insights","Fetch list prices and collect sizing recommendations; disabling stops automatic price lookups."],
+ ["cost_insights","Cost insights","Fetch AWS list prices; disabling stops automatic price lookups."],
+ ["sizing_advice","Sizing advice","Collect and compare sizing advice when cost insights are on."],
+ ["docker","Rootless Docker","Disable Docker when not needed. Stop containers before disabling."],
  ["usage_display","AI usage display","Show reported AI usage. Provider safety limits and accounting remain active."]
 ];
 const featureDefaults=Object.fromEntries([...features.map(([name])=>[name,true]),["max_parallel_agents",8]]);
 const featureValues=()=>({...featureDefaults,...state?.features});
 function featureEffective(value=featureValues()){
-  return {...value,projects:value.hub&&value.projects,previews:value.hub&&value.projects&&value.previews,github_login:value.hub&&value.projects&&value.github_login,managed_ai:value.opencode&&value.managed_ai};
+  return {...value,projects:value.hub&&value.projects,previews:value.hub&&value.projects&&value.previews,github_login:value.hub&&value.projects&&value.github_login,managed_ai:value.opencode&&value.managed_ai,sizing_advice:value.cost_insights&&value.sizing_advice};
 }
 const fields=[
  ["Compute and storage","instance_type","Instance type","select",["m7i-flex.large","t3a.medium","t3a.large","t3a.xlarge","t3a.2xlarge","t3.medium","t3.large","t3.xlarge","t3.2xlarge"]],
  ["Compute and storage","root_gb","Root disk (GiB)","number",20,16384],["Compute and storage","workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
  ["Runtime and idle safety","max_session_hours","Session limit (hours)","number",1,24],["Runtime and idle safety","monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
  ["Runtime and idle safety","idle_minutes","Idle stop (minutes; 0 disables, minimum 15)","number",0,240],
+ ["Runtime and idle safety","diagnostic_interval_minutes","Automatic diagnostics (minutes; 0 = manual unless idle/notifications require checks)","number",0,120],
  ["Budgets and pricing","monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["Budgets and pricing","ergo_monthly_budget_usd","Bedrock alert (USD)","number",1,100000],
+ ["Budgets and pricing","gp3_monthly_mills_per_gib","gp3 storage price override (USD per GiB-month × 1000; 0 = AWS list price)","number",0,10000],
  ["Budgets and pricing","hourly_compute_cents","EC2 hourly price override in US cents (0 = AWS list price)","number",0,100000],
  ["Backups and alerts","backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["Backups and alerts","backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30],
  ["Backups and alerts","notify_agent_completion","Email for Codex turn completion","checkbox"],
@@ -125,7 +129,7 @@ function renderConfig(){
       if(type==="select"){input=document.createElement("select");for(const value of min){const op=element("option",value);op.value=value;input.append(op);}}
       else{input=document.createElement("input");input.type=type;if(type==="number"){input.min=min;input.max=max;input.required=true;input.step=1;}}
       input.name=name;input.disabled=name==="region"||name==="bedrock_region"||name==="agent_concurrency"||name==="enable_ergo"||!!state.instance_id&&immutable.has(name);
-      if(type==="checkbox")input.checked=!!state.config[name];else input.value=state.config[name]??(type==="number"?0:"");
+      if(type==="checkbox")input.checked=!!state.config[name];else input.value=state.config[name]??(name==="diagnostic_interval_minutes"?5:type==="number"?0:"");
       wrapper.append(input);form.append(wrapper);
     }
     const save=element("button","Review configuration changes","primary");save.type="submit";form.append(save);
@@ -145,7 +149,7 @@ function renderConfig(){
     const label=element("label","Maximum simultaneous browser agents (1–8)"),limit=document.createElement("input");limit.type="number";limit.min=1;limit.max=8;limit.required=true;limit.name="max_parallel_agents";limit.value=f.max_parallel_agents;label.append(limit);form.append(label);
     const save=element("button","Review feature changes","primary");save.type="submit";form.append(save);
     form.onsubmit=e=>{e.preventDefault();const next=Object.fromEntries(features.map(([name])=>[name,form.elements.namedItem(name).checked]));next.max_parallel_agents=Number(form.elements.namedItem("max_parallel_agents").value);submitJob("configure-features",next);};
-    const applyPreset=lean=>{for(const [name] of features)form.elements.namedItem(name).checked=!lean||!["vscode","projects","codex","previews","github_login"].includes(name);limit.value=lean?1:8;};
+    const applyPreset=lean=>{for(const [name] of features)form.elements.namedItem(name).checked=!lean||!["vscode","projects","codex","previews","github_login","docker","sizing_advice"].includes(name);limit.value=lean?1:8;};
     $("lean-features").onclick=()=>applyPreset(true);$("all-features").onclick=()=>applyPreset(false);
   }
   form.querySelector("button").disabled=live||busy||!!state.instance_id&&!["running","stopped"].includes(state.power);
@@ -180,10 +184,10 @@ function renderSettingsDirectory(){
   form.querySelector("button").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
   form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,Number(v)]));if(data.api_burst<data.api_rate){notice("API burst must be at least the API rate.");return;}submitJob("configure-infrastructure",data);};
   $("settings-infra").replaceChildren(kv("Installation",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+(state.controller_release||"built-in")+" · API "+(state.backend_versions?.api||"built-in")+" · Runner "+(state.backend_versions?.runner||"built-in")+" · Hub "+(state.hub_version||"not installed")));
-  const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.storage_price_usd;
+  const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.config.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
   const retained=state.retained_storage_gb,actual=lastUsage?.costs?.total?.actual;
   const retainedKnown=Number.isInteger(retained)&&JSON.stringify(state.retained_storage_ids||[])===JSON.stringify([...(state.retained_volumes||[])].sort());
-  $("cost-breakdown").replaceChildren(kv("Release signing","$1/month for the customer-managed KMS key"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv("AWS reported spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · budget data may lag":"Not yet available"),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
+  $("cost-breakdown").replaceChildren(kv("Release signing","No per-installation signing key; signed GitHub releases"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv("AWS reported spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · budget data may lag":"Not yet available"),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
 }
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status));
@@ -238,13 +242,13 @@ function render(){
   $("codex-state").textContent=state.codex_setup_error||((d.codex_version||state.tool_versions?.codex)?"Installed · "+(d.codex_version||state.tool_versions.codex):"Codex setup has not been verified yet.");
   $("hub-state").textContent=state.hub_setup_error||(state.hub_version?"Installed · "+state.hub_version:"Install the Development Hub on your running workspace.");
   const act=d.hub_activity;
-  $("idle-status").textContent=state.config.idle_minutes?(!featureEffective().hub?"Idle stop paused because Development Hub is disabled":!act?.known?"Idle stop enabled; waiting for reliable activity data":act.idle?"Idle checks clear · waiting for configured interval":"Idle stop blocked by activity or unknown external sessions"):"Idle stop disabled";
+  $("idle-status").textContent=state.config.idle_minutes?((!featureEffective().hub||!featureEffective().docker)?"Idle stop paused because Development Hub or Docker is disabled":!act?.known?"Idle stop enabled; waiting for reliable activity data":act.idle?"Idle checks clear · waiting for configured interval":"Idle stop blocked by activity or unknown external sessions"):"Idle stop disabled";
   $("agent-activity").textContent=act?.known?act.agents+" active agents · "+act.previews+" assigned previews":"Hub activity not reported";
   const hourly=state.config.hourly_compute_cents||((state.compute_price_usd||0)*100);
   $("compute-estimate").textContent=hourly?"Estimated month-to-date EC2 compute: $"+((state.runtime_seconds||0)/3600*hourly/100).toFixed(2)+" · excludes storage, network, AI and taxes":"AWS list price unavailable. Set an hourly price override in Settings.";
   const samples=state.sizing_samples||[],memory={ "t3a.medium":4096,"t3.medium":4096,"t3a.large":8192,"t3.large":8192 };
-  let advice="Collecting load and RAM samples for sizing advice.";
-  if(samples.length>=3){
+  let advice=featureEffective().sizing_advice?"Collecting load and RAM samples for sizing advice.":"Automatic sizing advice disabled.";
+  if(featureEffective().sizing_advice&&samples.length>=3){
     const peak=Math.max(...samples.map(x=>x.memory_mib)),load=Math.max(...samples.map(x=>x.load));
     const choices=Object.entries(state.compute_alternatives||{}).filter(([k,v])=>memory[k]&&peak<memory[k]*0.65&&hourly>0&&v<hourly/100&&load<0.5).sort((a,b)=>a[1]-b[1]);
     advice=choices.length?"Compare "+choices[0][0]+" ($"+choices[0][1].toFixed(4)+"/h), based on recent low load and memory use. Check burst CPU credits and peak workloads before switching.":peak>(d.memory_total_mib||Infinity)*0.8?"High recent memory usage; consider more RAM if sustained.":"No clear lower-cost instance recommendation from recent measurements.";
@@ -353,12 +357,11 @@ $("provider-form").onsubmit=e=>{
  sendAi(next,name!=="bedrock"&&key?name:null,name!=="bedrock"?key:null);
 };
 $("ai-limits").onsubmit=e=>{e.preventDefault();const next=aiConfig();next.default=$("default-model").value||null;next.concurrency=Number($("ai-concurrency").value);next.rpm=Number($("ai-rpm").value);next.tpm=Number($("ai-tpm").value);sendAi(next);};
-let catalogChecked=0;
 async function checkCatalog(){
   if(!token)return;
-  $("catalog-status").textContent="Checking verified release catalogue…";
+  $("catalog-status").textContent="Checking immutable GitHub Releases…";
   try{
-    const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();catalogChecked=Date.now();
+    const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();
     $("catalog-status").textContent=result.entries.length?"Signed releases":"No signed releases published yet.";
     for(const item of result.entries){
       const row=element("div","","job");row.append(element("h3",item.component+" · "+item.version),element("p",item.summary));
@@ -367,6 +370,17 @@ async function checkCatalog(){
   }catch(e){$("catalog-status").textContent="Could not verify release catalogue: "+e.message;}
 }
 $("check-updates").onclick=checkCatalog;
+async function saveReleaseSource(value){
+  if(!token||busy)return;busy=true;
+  try{const result=await api("release-source",{token:value});
+    $("release-source-status").textContent=result.connected?"Repository access saved.":"Repository access removed.";
+    $("release-catalog").replaceChildren();
+    $("catalog-status").textContent="Check for updates when ready.";
+  }catch(e){$("release-source-status").textContent=e.message;if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("release-source-status").append(sign);}}
+  finally{busy=false;}
+}
+$("release-source-form").onsubmit=e=>{e.preventDefault();const field=$("release-source-token");const value=field.value;field.value="";saveReleaseSource(value);};
+$("clear-release-source").onclick=()=>saveReleaseSource(null);
 $("rollback-infra").onclick=()=>submitJob("rollback-infrastructure");
 
 async function refreshUsage(){
@@ -391,7 +405,7 @@ for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mu
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
 $("stop-now").onclick=()=>mutate("stop-now",{});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};
-document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");if(b.dataset.page==="maintenance"&&Date.now()-catalogChecked>300000)checkCatalog();});
+document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");});
 for(const b of document.querySelectorAll("[data-settings]"))b.onclick=()=>{document.querySelector('[data-page="settings"]').click();$(b.dataset.settings).scrollIntoView({block:"start"});};
 for(const b of document.querySelectorAll("[data-goto]"))b.onclick=()=>document.querySelector('[data-page="'+b.dataset.goto+'"]').click();
 try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}

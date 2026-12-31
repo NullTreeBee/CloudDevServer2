@@ -218,8 +218,9 @@ class Costs(unittest.TestCase):
         resources=json.loads((ROOT/"installer/clouddev2-bootstrap.json").read_text())["Resources"]
         for name in ("RunnerFunction","UpdaterFunction"):
             self.assertEqual(resources[name]["Properties"]["LoggingConfig"]["SystemLogLevel"],"WARN")
-        for name in ("Tick","UpdateTick"):
-            self.assertEqual(resources[name]["Properties"]["ScheduleExpression"],"rate(1 minute)")
+        self.assertEqual(resources["Tick"]["Properties"]["ScheduleExpression"],"rate(1 minute)")
+        self.assertNotIn("UpdateTick",resources)
+        self.assertIn("UpdaterAsyncConfig",resources)
         self.assertEqual(resources["State"]["Properties"]["BillingMode"],"PAY_PER_REQUEST")
         self.assertTrue(resources["State"]["Properties"]["PointInTimeRecoverySpecification"]["PointInTimeRecoveryEnabled"])
         self.assertNotIn("AWS::EC2::NatGateway",{v["Type"] for v in resources.values()})

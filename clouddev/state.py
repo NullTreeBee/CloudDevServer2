@@ -56,6 +56,9 @@ def valid_job_id(value):
 def new_request(state, action, job_id, actor, proposed, now):
     if action not in ACTIONS or not valid_job_id(job_id):
         raise ValueError("Unsupported action or request ID")
+    if action=="configure-features" and isinstance(proposed,dict):
+        from clouddev.features import desired as current_features
+        proposed={**{k:current_features(state)[k] for k in ("docker","sizing_advice")},**proposed}
     prior = find_job(state, job_id)
     if prior:
         if prior["action"] == action and prior["actor"] == actor and prior["proposed"] == proposed:
@@ -86,6 +89,8 @@ def new_request(state, action, job_id, actor, proposed, now):
             raise ValueError("Configuration required")
         # Bootstrap-time options cannot silently mutate existing services.
         if state["instance_id"]:
+            if state.get("power") in {"running","pending","stopping"}:
+                raise ValueError("Stop workspace before changing its configuration")
             immutable = ("region", "bedrock_region", "enable_ergo", "root_gb",
                          "monthly_runtime_hours", "max_session_hours", "agent_concurrency")
             for key in immutable:
