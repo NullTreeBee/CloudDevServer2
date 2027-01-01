@@ -40,11 +40,35 @@ const server=http.createServer(async(req,res)=>{
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.goto("http://127.0.0.1:"+server.address().port);
   await page.getByRole("heading",{name:"Stopped",exact:true}).waitFor();
+  // First-time setup: each Edit control lands on the matching category.
+  state.instance_id=null;state.power="absent";state.tailnet_dns=null;
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("button",{name:"Continue setup",exact:true}).click();
+  for(const [name,heading,visible,hidden] of [
+    ["Edit machine and storage","Machine & storage","#workspace-group-machine","#workspace-group-automatic-shutdown"],
+    ["Edit runtime and backups","Runtime & backups","#workspace-group-automatic-shutdown","#workspace-group-machine"],
+    ["Edit tools and features","Tools & features","#feature-settings","#configuration-settings"],
+    ["Edit costs and budget alerts","Costs","#cost-settings","#feature-settings"]
+  ]){
+    await page.getByRole("button",{name,exact:true}).click();
+    await page.getByRole("heading",{name:heading,exact:true}).waitFor();
+    assert.equal(await page.locator(visible).isVisible(),true);
+    assert.equal(await page.locator(hidden).isVisible(),false);
+    assert.equal(await page.locator('[data-settings-tab][aria-pressed="true"]').innerText(),heading);
+    await page.getByRole("button",{name:"Back to setup",exact:true}).first().click();
+    await page.getByRole("heading",{name:"Workspace setup",exact:true}).waitFor();
+  }
+  assert.equal(calls.length,0);
+  state.instance_id="i-test";state.power="stopped";state.tailnet_dns="example.tail123.ts.net";
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("button",{name:"Back to overview",exact:true}).click();
+  await page.getByRole("heading",{name:"Stopped",exact:true}).waitFor();
   await page.locator("header").getByText("Cloud Dev Server",{exact:true}).waitFor();
   assert.equal(await page.locator("header small").count(),0);
   assert.equal(await page.getByRole("button",{name:"Start",exact:true}).isEnabled(),true);
   assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),false);
   await page.getByRole("button",{name:"Settings"}).click();
+  await page.getByRole("button",{name:"Machine & storage",exact:true}).click();
   assert.equal(await page.locator("#configuration-settings").isVisible(),true);
   assert.equal(await page.locator("#feature-settings").isVisible(),false);
   assert.equal(await page.locator("#workspace-advanced").evaluate(n=>n.open),false);
@@ -67,7 +91,7 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole("button",{name:"Connections",exact:true}).click();
   assert.equal(await page.getByText("https://example.tail123.ts.net:8445/",{exact:true}).isVisible(),true);
   await page.getByRole("button",{name:"Tools & features",exact:true}).click();
-  await page.getByRole("heading",{name:"Optional features"}).waitFor();
+  await page.getByRole("heading",{name:"Tools & features"}).waitFor();
   await page.getByRole("button",{name:"Lean workspace"}).click();
   assert.equal(await page.locator('#feature-form [name="vscode"]').isChecked(),false);
   assert.equal(await page.locator('#feature-form [name="docker"]').isChecked(),false);
@@ -85,7 +109,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await page.locator('#links').getByRole("link",{name:"VS Code",exact:true}).count(),0);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
   await page.getByRole("button",{name:"Costs",exact:true}).click();
-  await page.getByRole("heading",{name:"Costs and savings"}).waitFor();
+  await page.getByRole("heading",{name:"Costs",exact:true}).waitFor();
   assert.equal(await page.getByText("Immutable GitHub releases; no separate signing key",{exact:true}).count(),1);
   // The maintenance list reserves exactly one row per component. Review,
   // progress and technical disclosure belong to that same row.

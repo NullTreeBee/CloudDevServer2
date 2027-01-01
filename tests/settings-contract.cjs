@@ -13,6 +13,8 @@ class Node {
 }
 function walk(n){return [n,...n.children.flatMap(walk)];}
 const elements=new Map();
+const tabIds=["configuration-settings","runtime-settings","feature-settings","cost-settings","provider-settings","connection-settings","infra-settings"];
+const settingsTabs=tabIds.map(id=>{const n=new Node("button");n.dataset={settings:id};return n;});
 const $=id=>{if((id.startsWith("instance-price-")||id.startsWith("workspace-")||id.startsWith("preset-"))&&elements.has("config-form")){const embedded=walk(elements.get("config-form")).find(n=>n.id===id);if(embedded)return embedded;}if(!elements.has(id))elements.set(id,new Node("div"));return elements.get(id);};
 const submitted=[],pages=[],requests=[];
 const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],config:{
@@ -21,7 +23,7 @@ const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],conf
  enable_ergo:false,agent_concurrency:1,backup_interval_hours:0,backup_limit:7
 },hub_version:"test",runtime_seconds:3600,tailnet_dns:"example.tail123.ts.net"};
 const ctx=vm.createContext({state,config:{installation:"test",authOrigin:"https://auth.example"},$,element:(tag,text,klass)=>{const node=new Node(tag,text);node.className=klass;return node;},
- document:{createElement:tag=>new Node(tag),querySelectorAll:selector=>selector==="[data-setup-return]"?[$("back-to-setup")]:[]},notice:()=>{},busy:false,
+ document:{createElement:tag=>new Node(tag),querySelectorAll:selector=>selector==="[data-setup-return]"?[$("back-to-setup")]:selector==="[data-settings-tab]"?settingsTabs:[]},notice:()=>{},busy:false,
  showPage:id=>pages.push(id),openSettings:id=>pages.push(id),mutate:(path,data)=>requests.push({path,data}),
  usageAt:0,location:{origin:"https://controller.example"},submitJob:(action,config)=>submitted.push({action,config})});
 const start=source.indexOf("const features =");
@@ -29,6 +31,9 @@ const end=source.indexOf("function render(){",start);
 assert.ok(start>=0&&end>start);
 vm.runInContext(source.slice(source.indexOf("const actions="),source.indexOf("const features =")),ctx);
 vm.runInContext(source.slice(start,end),ctx);
+const navStart=source.indexOf("const settingsSections=");
+const navEnd=source.indexOf("function showPage(id){",navStart);
+vm.runInContext(source.slice(navStart,navEnd),ctx);
 const form=$("config-form"),feature=$("feature-form"),find=n=>form.elements.namedItem(n),flag=n=>feature.elements.namedItem(n);
 $("infra-form").append(new Node("button"));
 vm.runInContext("renderConfig();renderSettingsDirectory()",ctx);
@@ -114,7 +119,11 @@ find("workspace_gb").value=40;
 find("diagnostic_interval_minutes").value=2;
 form.onsubmit({preventDefault(){}});
 assert.equal(submitted.length,1,"reject inconsistent diagnostics");
-assert.equal($("workspace-advanced").open,true,"reveal invalid advanced field");
+assert.equal($("workspace-runtime-advanced").open,true,"reveal invalid advanced field");
+assert.equal($("workspace-group-automatic-shutdown").hidden,false,"validation switches to the relevant category");
+assert.equal($("workspace-group-machine").hidden,true);
+assert.equal($("workspace-settings-title").textContent,"Runtime & backups");
+assert.equal(settingsTabs[1]["aria-pressed"],"true");
 find("diagnostic_interval_minutes").value="0";
 form.onsubmit({preventDefault(){}});
 assert.equal(submitted[1].action,"configure");
@@ -150,13 +159,38 @@ walk(plan).find(n=>n.textContent==="Approve plan").onclick();
 assert.equal(requests.at(-1).data.digest,"machine-digest");
 console.log("Guided workspace settings, immutable limits, validation and approval passed");
 // Independent settings categories and setup budget link.
-const navStart=source.indexOf("const settingsSections=");
-const navEnd=source.indexOf("function showPage(id){",navStart);
-vm.runInContext(source.slice(navStart,navEnd),ctx);
-vm.runInContext('selectSettingsSection("budget-settings")',ctx);
+vm.runInContext('selectSettingsSection("cost-settings")',ctx);
 assert.equal($("cost-settings").hidden,false);assert.equal($("configuration-settings").hidden,true);
 vm.runInContext('selectSettingsSection("configuration-settings")',ctx);
 assert.equal($("configuration-settings").hidden,false);assert.equal($("cost-settings").hidden,true);
+assert.equal($("workspace-settings-title").textContent,"Machine & storage");
+assert.equal($("workspace-group-machine").hidden,false);
+assert.equal($("workspace-group-storage").hidden,false);
+assert.equal($("workspace-group-automatic-shutdown").hidden,true);
+assert.equal($("workspace-group-backups").hidden,true);
+assert.equal($("workspace-advanced").hidden,false);
+assert.equal($("workspace-runtime-advanced").hidden,true);
+assert.equal(settingsTabs[0]["aria-pressed"],"true");
+find("workspace_gb").value=60;
+vm.runInContext('selectSettingsSection("runtime-settings")',ctx);
+assert.equal($("configuration-settings").hidden,false);
+assert.equal($("workspace-settings-title").textContent,"Runtime & backups");
+assert.equal($("workspace-group-machine").hidden,true);
+assert.equal($("workspace-group-storage").hidden,true);
+assert.equal($("workspace-group-automatic-shutdown").hidden,false);
+assert.equal($("workspace-group-backups").hidden,false);
+assert.equal($("workspace-advanced").hidden,true);
+assert.equal($("workspace-runtime-advanced").hidden,false);
+assert.equal(settingsTabs[1]["aria-pressed"],"true");
+rerenderPrices();
+assert.equal($("workspace-group-backups").hidden,false,"polling preserves category");
+assert.equal(Number(find("workspace_gb").value),60,"category switches preserve drafts");
+vm.runInContext('selectSettingsSection("feature-settings")',ctx);
+assert.equal($("feature-settings").hidden,false);
+assert.equal($("configuration-settings").hidden,true);
+vm.runInContext('selectSettingsSection("configuration-settings")',ctx);
+assert.equal(Number(find("workspace_gb").value),60);
+find("workspace_gb").value=40;
 console.log("Focused settings navigation contract passed");
 
 // The first-time install action lives exclusively in the setup page.
@@ -166,6 +200,10 @@ assert.ok(html.includes("<title>Cloud Dev Server</title>"));
 assert.ok(html.includes("<div>Cloud Dev Server</div>"));
 assert.ok(!html.includes('id="installation"'));
 assert.ok(!html.includes("<h2>Setup operation</h2>"));
+const setupMarkup=html.slice(html.indexOf('id="setup-review"'),html.indexOf('id="setup-followup"'));
+const setupCategories=[...setupMarkup.matchAll(/<h3>([^<]+)<\/h3><button[^>]+data-settings="([^"]+)"/g)].map(([,label,id])=>[label,id]);
+const settingsCategories=[...html.matchAll(/data-settings-tab data-settings="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map(([,id,label])=>[label,id]);
+assert.deepEqual(setupCategories,settingsCategories.slice(0,4),"setup and settings use identical categories, labels and destinations");
 assert.ok(walk($("settings-infra")).some(n=>n.textContent==="Installation ID"));
 const manifest=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../controller/manifest.webmanifest"),"utf8"));
 assert.equal(manifest.name,"Cloud Dev Server");
@@ -193,7 +231,10 @@ assert.equal($("setup-install").disabled,false);
 assert.equal($("back-to-setup").hidden,false);
 assert.ok(walk($("setup-config-summary")).some(n=>n.textContent.includes("t3a.medium")));
 assert.ok(!$("setup-features-summary").textContent.includes("VS Code"));
-assert.ok(walk($("setup-cost-summary")).some(n=>n.textContent.includes("2h per session")));
+assert.ok(walk($("setup-runtime-summary")).some(n=>n.textContent.includes("2h per session")));
+assert.ok(!walk($("setup-cost-summary")).some(n=>n.textContent.includes("2h per session")));
+assert.ok(walk($("setup-cost-summary")).some(n=>n.textContent==="Total budget alert"));
+assert.ok(!walk($("setup-runtime-summary")).some(n=>n.textContent==="Total budget alert"));
 $("setup-next").onclick();assert.equal(pages.at(-1),"setup");
 const job={id:"job-1",action:"install",status:"awaiting-approval",step:"accepted",plan_digest:"digest",plan:{current:state.config,proposed:null}};
 state.jobs=[job];setup();

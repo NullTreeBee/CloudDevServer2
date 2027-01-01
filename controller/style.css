@@ -120,3 +120,5 @@ button.machine-preset.selected{border-color:var(--primary);background:#1b312d;bo
 .setup-operation .job{padding:18px;border-radius:18px;background:var(--panel)}
 .setup-blocked p{margin:0 0 10px}
 @media(max-width:360px){.setup-operation .job{padding:14px}}
+
+.workspace-shared-draft{font-size:12px;margin:12px 0 8px;color:var(--muted)}

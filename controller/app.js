@@ -319,8 +319,8 @@ const fields=[
  ["Automatic shutdown","idle_minutes","Stop after inactivity (minutes)","number",0,240],
  ["Backups","backup_interval_hours","Automatic backup interval (hours)","number",0,168],
  ["Backups","backup_limit","Maximum recorded snapshots before pausing","number",1,30],
- ["Advanced","diagnostic_interval_minutes","Health check interval (minutes)","number",0,120],
- ["Advanced","notify_agent_completion","Email when a Codex task finishes","checkbox"],
+ ["Runtime advanced","diagnostic_interval_minutes","Health check interval (minutes)","number",0,120],
+ ["Runtime advanced","notify_agent_completion","Email when a Codex task finishes","checkbox"],
  ["Advanced","hourly_compute_cents","Manual EC2 price (US cents/hour)","number",0,100000],
  ["Advanced","gp3_monthly_mills_per_gib","Manual gp3 price (USD/GiB-month × 1000)","number",0,10000],
  ["Advanced","region","AWS region","text"],
@@ -345,8 +345,33 @@ const fieldHelp={
   enable_ergo:"Use AI provider settings instead. This legacy bootstrap value is read-only.",
   agent_concurrency:"Use the agent limit under Features instead. This legacy value is read-only."
 };
+const workspaceCategories={
+  "configuration-settings":{title:"Machine & storage",groups:["Machine","Storage","Advanced"],help:"Choose your machine and disk sizes."},
+  "runtime-settings":{title:"Runtime & backups",groups:["Automatic shutdown","Backups","Runtime advanced"],help:"Set automatic shutdown, backup and monitoring preferences."}
+};
+let workspaceCategory="configuration-settings";
+function workspaceGroupId(group){
+  return group==="Advanced"?"workspace-advanced":group==="Runtime advanced"?"workspace-runtime-advanced":"workspace-group-"+group.toLowerCase().replace(/ /g,"-");
+}
+function workspaceCategoryForField(name){
+  const group=fields.find(f=>f[1]===name)?.[0];
+  return Object.keys(workspaceCategories).find(key=>workspaceCategories[key].groups.includes(group))||"configuration-settings";
+}
+function showWorkspaceCategory(id){
+  if(!workspaceCategories[id])return;
+  workspaceCategory=id;
+  const category=workspaceCategories[id];
+  const form=$("config-form");
+  for(const node of form.children){
+    for(const [key,info] of Object.entries(workspaceCategories)){
+      if(info.groups.some(group=>node.id===workspaceGroupId(group)))node.hidden=key!==id;
+    }
+    if(node.id==="workspace-settings-title")node.textContent=category.title;
+    if(node.id==="workspace-settings-help")node.textContent=category.help+(state.instance_id?" Stop the workspace before applying changes.":" Defaults are ready to use.");
+  }
+}
 const immutable=new Set(["root_gb","max_session_hours","monthly_runtime_hours","enable_ergo","agent_concurrency"]);
-let renderedConfigRevision=null,renderedFeaturesRevision=null,workspaceAdvanced=null,workspaceFormError=null,workspaceFormStatus=null,workspaceReviewButton=null;
+let renderedConfigRevision=null,renderedFeaturesRevision=null,workspaceFormError=null,workspaceFormStatus=null,workspaceReviewButton=null;
 function renderStorageEstimate(form){
   const root=Number(form.elements.namedItem("root_gb").value),workspace=Number(form.elements.namedItem("workspace_gb").value),
     override=Number(form.elements.namedItem("gp3_monthly_mills_per_gib").value);
@@ -382,25 +407,25 @@ function renderConfig(){
   const revision=JSON.stringify([!!state.instance_id,...fields.map(([,name])=>state.config[name])]);
   if(renderedConfigRevision!==revision){
     renderedConfigRevision=revision;const form=$("config-form");form.replaceChildren();form.noValidate=true;instanceOptionsKey=null;instancePreviewKey=null;
-    form.append(element("h2","Workspace configuration"),
-      element("p",state.instance_id?"Review or resize your existing server. Changes require a stopped workspace.":"Choose the resources and automatic shutdown limits before installing. The existing defaults work without changing anything."));
+    const heading=element("h2",""),help=element("p","");
+    heading.id="workspace-settings-title";help.id="workspace-settings-help";form.append(heading,help);
     workspaceFormStatus=element("p","","workspace-lock-note");workspaceFormStatus.setAttribute("role","status");form.append(workspaceFormStatus);
     let last=null,section=null;
     for(const [group,name,label,type,min,max] of fields){
       if(group!==last){
         last=group;
-        if(group==="Advanced"){
-          section=element("details","","workspace-advanced");section.id="workspace-advanced";workspaceAdvanced=section;
-          section.append(element("summary","Advanced settings"),element("p","Usually leave these as they are. Installation internals are shown for reference."));
+        if(group==="Advanced"||group==="Runtime advanced"){
+          section=element("details","","workspace-advanced");
+          section.append(element("summary","Advanced settings"),element("p",group==="Advanced"?"Optional price overrides and installation details.":"Optional health checks and task notifications."));
         }else{
-          section=element("section","","workspace-config-group");section.id="workspace-group-"+group.toLowerCase().replace(" ","-");
+          section=element("section","","workspace-config-group");
           section.append(element("h3",group==="Machine"?"Choose your machine":group));
           if(group==="Machine")section.append(element("p","Pick a size for your workload, or choose an exact instance type below."),createMachinePresets(form));
           if(group==="Storage")section.append(element("p","Disks remain billable when the server is stopped. The separate workspace disk keeps your files."));
           if(group==="Automatic shutdown")section.append(element("p","These settings protect runtime, not AWS account spending. The two hard time limits are fixed once the server is installed."));
           if(group==="Backups")section.append(element("p","Manual backups remain available in Maintenance even when automatic backups are off."));
         }
-        form.append(section);
+        section.id=workspaceGroupId(group);form.append(section);
       }
       const wrapper=element("label",label);let input;
       if(type==="select"){input=document.createElement("select");for(const value of min){const op=element("option",value);op.value=value;input.append(op);}}
@@ -427,19 +452,26 @@ function renderConfig(){
       const field=form.elements.namedItem(name);field.onchange=field.oninput=()=>renderStorageEstimate(form);
     }
     workspaceFormError=element("p","","workspace-form-error");workspaceFormError.hidden=true;workspaceFormError.setAttribute("role","alert");form.append(workspaceFormError);
+    form.append(element("p","Review includes any unsaved edits in both Machine & storage and Runtime & backups.","workspace-shared-draft"));
     workspaceReviewButton=element("button","Review configuration changes","primary workspace-save");workspaceReviewButton.type="submit";form.append(workspaceReviewButton);
     form.onsubmit=e=>{
       e.preventDefault();
       const locked=workspaceLockReason(),draft=workspaceDraft(form),message=locked||draft.error;
       if(message){
         workspaceFormError.textContent=message;workspaceFormError.hidden=false;
-        if(draft.name&&fields.find(f=>f[1]===draft.name)?.[0]==="Advanced")workspaceAdvanced.open=true;
-        if(draft.name==="instance_type")$("workspace-instance-options").open=true;
-        form.elements.namedItem(draft.name||"")?.focus?.();return;
+        if(!locked&&draft.name){
+          selectSettingsSection(workspaceCategoryForField(draft.name));
+          const group=fields.find(f=>f[1]===draft.name)?.[0];
+          if(group==="Advanced"||group==="Runtime advanced")$(workspaceGroupId(group)).open=true;
+          if(draft.name==="instance_type")$("workspace-instance-options").open=true;
+          form.elements.namedItem(draft.name)?.focus?.();
+        }
+        return;
       }
       workspaceFormError.hidden=true;submitJob("configure",draft.proposed);
     };
   }
+  showWorkspaceCategory(workspaceCategory);
   renderInstancePricing($("config-form"));renderStorageEstimate($("config-form"));
   const live=state.jobs.some(j=>!terminal.has(j.status)),locked=workspaceLockReason();
   workspaceReviewButton.disabled=!!locked;
@@ -790,16 +822,20 @@ function renderSetup(live,power){
     ["Workspace disk",cfg.workspace_gb+" GiB · stores your files"],
     ["System disk",cfg.root_gb+" GiB · operating system"]
   ];
+  const runtimeSummary=[
+    ["Automatic shutdown",cfg.max_session_hours+"h per session · "+cfg.monthly_runtime_hours+"h/month"],
+    ["Inactivity stop",cfg.idle_minutes?(flags.hub&&flags.docker?cfg.idle_minutes+" minutes, when checks confirm inactivity":"Paused · requires Hub and Docker"):"Off"],
+    ["Automatic backups",cfg.backup_interval_hours?"Every "+cfg.backup_interval_hours+"h while stopped":"Off · manual backups available"]
+  ];
+  const storageRate=cfg.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
   const costSummary=[
     ["Compute rate",rate?rateLabel(rate)+" · "+priceSource(rate):"Regional quote pending"],
     ["Compute at monthly allowance",rate?moneyEstimate(rate,cfg.monthly_runtime_hours)+"/month (compute only)":"Price unavailable"],
-    ["Automatic shutdown",cfg.max_session_hours+"h per session · "+cfg.monthly_runtime_hours+"h/month"],
-    ["Inactivity stop",cfg.idle_minutes?(flags.hub&&flags.docker?cfg.idle_minutes+" minutes, when checks confirm inactivity":"Paused · requires Hub and Docker"):"Off"],
-    ["Automatic backups",cfg.backup_interval_hours?"Every "+cfg.backup_interval_hours+"h while stopped":"Off · manual backups available"],
+    ["Disk storage after installation",storageRate?"About $"+((cfg.root_gb+cfg.workspace_gb)*storageRate).toFixed(2)+"/month":"Regional quote pending"],
     ["Total budget alert",savedBudget().budget_scope==="off"?"Disabled":"$"+cfg.monthly_budget_usd+"/month · "+(savedBudget().budget_scope==="account"?"account-wide":"workspace only")],
     ...(savedBudget().budget_scope==="off"?[]:[["Bedrock budget alert","$"+cfg.ergo_monthly_budget_usd+"/month · within total alert"]])
   ];
-  for(const [id,summary] of [["setup-config-summary",machineSummary],["setup-cost-summary",costSummary]]){
+  for(const [id,summary] of [["setup-config-summary",machineSummary],["setup-runtime-summary",runtimeSummary],["setup-cost-summary",costSummary]]){
     $(id).replaceChildren(...summary.map(([label,value])=>{
       const row=element("div","","setup-summary-row");row.append(element("span",label),element("strong",value));return row;
     }));
@@ -1069,8 +1105,10 @@ const settingsSections=["configuration-settings","feature-settings","cost-settin
 let selectedSettingsSection="configuration-settings";
 function selectSettingsSection(id){
   const section=id==="budget-settings"?"cost-settings":id;
-  selectedSettingsSection=settingsSections.includes(section)?section:"configuration-settings";
-  for(const name of settingsSections)$(name).hidden=name!==selectedSettingsSection;
+  selectedSettingsSection=settingsSections.includes(section)||workspaceCategories[section]?section:"configuration-settings";
+  const panel=workspaceCategories[selectedSettingsSection]?"configuration-settings":selectedSettingsSection;
+  for(const name of settingsSections)$(name).hidden=name!==panel;
+  showWorkspaceCategory(selectedSettingsSection);
   for(const button of document.querySelectorAll("[data-settings-tab]"))button.setAttribute("aria-pressed",String(button.dataset.settings===selectedSettingsSection));
 }
 function showPage(id){

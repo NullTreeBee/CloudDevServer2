@@ -37,7 +37,9 @@ remove and re-add an existing shortcut if iOS retains the old icon.
 ## Workspace
 
 On Overview, select **Continue setup**. Review **Machine & storage**,
-**Runtime & costs**, and **Developer tools**. The saved defaults are ready to use.
+**Runtime & backups**, **Tools & features**, and **Costs**. These match the
+Settings categories; each Edit button opens just the corresponding controls.
+The saved defaults are ready to use.
 Edit the machine settings to choose a preset or compare exact sizes and their
 estimated compute prices. Review the already-provisioned workspace disk and
 choose the hard runtime allowances before installing. Leave advanced settings

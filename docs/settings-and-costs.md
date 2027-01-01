@@ -9,10 +9,12 @@ is displayed separately so the controls needed for a task remain together.
 
 ## First-time workspace setup
 
-From **Continue setup**, review Machine & storage, Runtime & costs, and
-Developer tools. The saved defaults work without further customization.
-You can choose **Edit** to select a machine, then review and approve the
-configuration without starting EC2.
+From **Continue setup**, review **Machine & storage**, **Runtime & backups**,
+**Tools & features**, and **Costs**. The same four labels appear in Settings,
+and each Edit button opens only the relevant controls. The saved defaults work
+without further customization. Machine and runtime settings share a draft;
+changes in both categories are included in the configuration review. Review
+and approve changes without starting EC2.
 
 - **Machine:** Light (t3a.medium, 4 GiB), Balanced (t3a.large, 8 GiB),
   General purpose (m7i-flex.large, the existing 8 GiB default), or Heavy
@@ -96,7 +98,7 @@ policy. If Tailscale is not enrolled, pairing will apply the saved policy.
 
 ## Choosing an EC2 instance
 
-Open **Settings → Workspace → Choose your machine**, including during
+Open **Settings → Machine & storage → Choose your machine**, including during
 initial setup. The presets list RAM and USD hourly Linux on-demand estimates;
 **All instance types & price comparison** explains the vCPU
 and memory differences. Selecting a size previews the compute-only cost of
@@ -246,7 +248,7 @@ and no Hub idle/notification policy needs prompt diagnostics, passive diagnostic
 are reduced to fifteen minutes. The safety and lifecycle worker still runs
 every minute. Inactive update checks no longer use a separate scheduled worker;
 updates wake the separately privileged updater only when needed. Configure
-manual/less frequent diagnostics in Workspace configuration; idle stop and
+manual/less frequent diagnostics in Runtime & backups → Advanced settings; idle stop and
 completion notifications still request five-minute diagnostics when enabled.
 Updates use immutable releases from the pinned repository and SHA-256 checks;
 new installs need no release signing key or dedicated KMS key charge.
