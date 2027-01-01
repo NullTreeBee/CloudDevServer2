@@ -27,7 +27,10 @@ an explicit spending limit and authorization. It does not modify V1.
    Budget monitoring is reviewed in the controller; the stack itself no longer creates account-wide AWS budgets.
 6. Wait for CREATE_COMPLETE. Open Outputs → ControllerURL. Complete the Cognito
    invitation, temporary password change and authenticator-app MFA enrollment.
-   Safari → Share → Add to Home Screen. No AWS keys or passwords are entered
+   The controller opens the Cognito sign-in screen automatically when needed; a
+   valid browser session opens the dashboard directly. Sign-out clears the local
+   session and returns to Cognito. If authentication is interrupted, use the retry
+   control. Safari → Share → Add to Home Screen. No AWS keys or passwords are entered
    into the controller.
 
 ## Workspace

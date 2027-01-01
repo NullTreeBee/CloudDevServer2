@@ -1,26 +1,47 @@
 const $ = id => document.getElementById(id);
-const config = await fetch("/config.json", {cache:"no-store"}).then(r=>r.json());
-$("installation").textContent = config.installation;
-const tokenKey = "cd2.session", oauthKey = "cd2.oauth";
+let config;
+const tokenKey = "cd2.session", oauthKey = "cd2.oauth", refreshKey = "cd2.refresh";
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 let token = sessionStorage.getItem(tokenKey), state = null, updating=false, busy=false, usageAt=0;
+let redirecting=false, freshSession=false, initializing=false;
 const redirect = location.origin + (location.pathname.startsWith("/recovery")?"/recovery":"/");
+function authScreen(title,message="",retry=null,buttonLabel="Try again"){
+  $("login").hidden=false;$("dashboard").hidden=true;$("navigation").hidden=true;$("signout").hidden=true;
+  $("login-title").textContent=title;$("login-error").textContent=message;
+  $("signin").textContent=buttonLabel;$("signin").hidden=!retry;$("signin").onclick=retry;
+}
+function clearSession(){
+  token=null;state=null;
+  for(const key of [tokenKey,refreshKey,oauthKey])sessionStorage.removeItem(key);
+}
 async function signIn() {
-  const verifier=random(), state=random();
-  sessionStorage.setItem(oauthKey,JSON.stringify({verifier,state}));
-  const hash=base64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
-  const query=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid",redirect_uri:redirect,
-    code_challenge:hash,code_challenge_method:"S256",state});
-  location.assign(config.authOrigin+"/oauth2/authorize?"+query);
+  if(redirecting)return;
+  redirecting=true;
+  authScreen("Opening sign-in…");
+  try{
+    const verifier=random(), state=random();
+    sessionStorage.setItem(oauthKey,JSON.stringify({verifier,state}));
+    const hash=base64url(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(verifier))));
+    const query=new URLSearchParams({client_id:config.clientId,response_type:"code",scope:"openid",redirect_uri:redirect,
+      code_challenge:hash,code_challenge_method:"S256",state});
+    // Cognito reuses its own valid browser session when possible, otherwise
+    // displays the official login and MFA screens. Never prompt for credentials here.
+    location.replace(config.authOrigin+"/oauth2/authorize?"+query);
+  }catch(e){
+    redirecting=false;sessionStorage.removeItem(oauthKey);
+    authScreen("Couldn't open sign-in","Check your connection and try again.",signIn,"Retry sign-in");
+  }
 }
 async function exchange() {
   const params=new URLSearchParams(location.search);
   if(!params.has("code")&&!params.has("error"))return;
-  const saved=JSON.parse(sessionStorage.getItem(oauthKey)||"null");
-  sessionStorage.removeItem(oauthKey);
+  const raw=sessionStorage.getItem(oauthKey);
+  // Remove callback credentials even for a malformed or cancelled response.
   history.replaceState(null,"",redirect);
-  if(!saved||saved.state!==params.get("state")||!params.has("code"))throw Error("Sign-in session expired. Try again.");
+  clearSession();
+  const saved=JSON.parse(raw||"null");
+  if(!saved||saved.state!==params.get("state")||!params.has("code")||params.has("error"))throw Error("Sign-in was interrupted or cancelled. Try again.");
   const result=await fetch(config.authOrigin+"/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
     body:new URLSearchParams({grant_type:"authorization_code",client_id:config.clientId,code:params.get("code"),redirect_uri:redirect,code_verifier:saved.verifier})});
   if(!result.ok)throw Error("Sign-in failed. Try again.");
@@ -28,26 +49,45 @@ async function exchange() {
   if(!token)throw Error("Missing session token");
   // Browser session only. Refresh token is session-only; no long-lived AWS credentials are stored.
   sessionStorage.setItem(tokenKey,token);
-  if(data.refresh_token)sessionStorage.setItem("cd2.refresh",data.refresh_token);
+  if(data.refresh_token)sessionStorage.setItem(refreshKey,data.refresh_token);
+  freshSession=true;
 }
 function logout() {
-  token=null;sessionStorage.removeItem(tokenKey);sessionStorage.removeItem("cd2.refresh");
-  location.assign(config.authOrigin+"/logout?"+new URLSearchParams({client_id:config.clientId,logout_uri:redirect}));
+  if(redirecting)return;
+  clearSession();redirecting=true;
+  authScreen("Signing out…");
+  location.replace(config.authOrigin+"/logout?"+new URLSearchParams({client_id:config.clientId,logout_uri:redirect}));
 }
-$("signin").onclick=signIn;$("signout").onclick=logout;
+$("signout").onclick=logout;
 function notice(message){$("notice").hidden=!message;$("notice").textContent=message||"";}
-function login(message){$("login").hidden=false;$("dashboard").hidden=true;$("navigation").hidden=true;$("signout").hidden=true;$("login-error").textContent=message||"";}
 async function refreshToken(){
-  const refresh=sessionStorage.getItem("cd2.refresh");if(!refresh)return false;
+  const refresh=sessionStorage.getItem(refreshKey);if(!refresh)return false;
   const response=await fetch(config.authOrigin+"/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
     body:new URLSearchParams({grant_type:"refresh_token",client_id:config.clientId,refresh_token:refresh})});
-  if(!response.ok)return false;const data=await response.json();if(!data.access_token)return false;
-  token=data.access_token;sessionStorage.setItem(tokenKey,token);return true;
+  if(response.status===400||response.status===401)return false;
+  if(!response.ok)throw Error("Sign-in service is unavailable. Try again.");
+  const data=await response.json();if(!data.access_token)return false;
+  // An in-flight refresh must not restore credentials after explicit sign-out.
+  if(redirecting||sessionStorage.getItem(refreshKey)!==refresh)return false;
+  token=data.access_token;sessionStorage.setItem(tokenKey,token);
+  if(data.refresh_token)sessionStorage.setItem(refreshKey,data.refresh_token);
+  return true;
 }
 async function api(path,body,retried=false) {
+  const requestToken=token;
   const response=await fetch((location.pathname.startsWith("/recovery")?"/api/recovery/":"/api/")+path,{method:body===undefined?"GET":"POST",cache:"no-store",
-    headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
-  if(response.status===401){if(!retried&&await refreshToken())return api(path,body,true);sessionStorage.removeItem(tokenKey);sessionStorage.removeItem("cd2.refresh");token=null;login("Your session expired. Sign in again.");throw Error("Session expired");}
+    headers:{Authorization:"Bearer "+requestToken,"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
+  if(response.status===401){
+    if(!token||redirecting)throw Error("Session expired");
+    if(!retried&&!freshSession&&(token!==requestToken||await refreshToken()))return api(path,body,true);
+    if(!token||redirecting)throw Error("Session expired");
+    clearSession();
+    // An immediately rejected NEW token is an auth/configuration error.
+    // Do not cause a Cognito -> controller -> Cognito redirect loop.
+    if(freshSession)authScreen("Couldn't establish a session","Sign-in succeeded but the controller rejected the session.",signIn,"Retry sign-in");
+    else await signIn();
+    throw Error("Session expired");
+  }
   const result=await response.json();
   if(!response.ok)throw Error(result.error||"Request failed");
   return result;
@@ -502,8 +542,8 @@ async function refreshUsage(){
 }
 async function refresh() {
   if(!token||updating)return;updating=true;
-  try{state=await api("status");$("login").hidden=true;$("dashboard").hidden=false;$("navigation").hidden=false;$("signout").hidden=false;render();if(state.runner_error)notice(state.runner_error);void refreshUsage();}
-  catch(e){if(token){$("connection").textContent="Offline";if(!state)login(e.message);else notice(e.message);}}
+  try{const next=await api("status");if(!token||redirecting)return;state=next;freshSession=false;$("login").hidden=true;$("dashboard").hidden=false;$("navigation").hidden=false;$("signout").hidden=false;render();if(state.runner_error)notice(state.runner_error);void refreshUsage();}
+  catch(e){if(token){$("connection").textContent="Offline";if(!state)authScreen("Unable to connect","Check your connection and try again.",refresh);else notice(e.message);}}
   finally{updating=false;}
 }
 async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
@@ -526,7 +566,32 @@ for(const b of document.querySelectorAll("[data-page]"))b.onclick=()=>showPage(b
 for(const b of document.querySelectorAll("[data-settings]"))b.onclick=()=>openSettings(b.dataset.settings);
 for(const b of document.querySelectorAll("[data-goto]"))b.onclick=()=>showPage(b.dataset.goto);
 for(const b of document.querySelectorAll("[data-setup-return]"))b.onclick=()=>showPage("setup");
-try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}
+async function initialize(){
+  if(initializing||redirecting)return;
+  initializing=true;
+  authScreen("Connecting…");
+  try{
+    const response=await fetch("/config.json",{cache:"no-store"});
+    if(!response.ok)throw Error("Configuration unavailable");
+    config=await response.json();
+    if(!config?.authOrigin||!config?.clientId||!config?.installation)throw Error("Configuration unavailable");
+    $("installation").textContent=config.installation;
+  }catch(e){
+    authScreen("Unable to connect","Check your connection and try again.",initialize);
+    initializing=false;return;
+  }
+  try{
+    await exchange();
+    if(!token&&sessionStorage.getItem(refreshKey))await refreshToken();
+    if(token)await refresh();
+    else await signIn();
+  }catch(e){
+    // Failed/cancelled callbacks or unavailable refresh service require an
+    // explicit retry rather than repeating automatic navigation.
+    authScreen("Unable to sign in","Check your connection and try again.",token||sessionStorage.getItem(refreshKey)?initialize:signIn);
+  }finally{initializing=false;}
+}
+await initialize();
 if(!location.pathname.startsWith("/recovery")&&"serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 let pollAt=Date.now();
 setInterval(()=>{

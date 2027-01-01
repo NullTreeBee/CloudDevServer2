@@ -9,7 +9,7 @@
 <body>
 <header><div class="brand"><span class="logo" aria-hidden="true">⌘</span><div>CloudDevServer<small id="installation">Management controller</small></div></div><button id="signout" class="quiet" hidden>Sign out</button></header>
 <main>
-<section id="login" class="hero"><h1>Your development workspace.</h1><p>Manage your private cloud server from anywhere.</p><button id="signin" class="primary">Sign in securely</button><p id="login-error" role="alert"></p></section>
+<section id="login" class="hero" aria-live="polite"><h1 id="login-title">Connecting…</h1><p id="login-error" role="alert"></p><button id="signin" class="primary" hidden>Try again</button></section>
 <section id="dashboard" hidden>
 <div id="notice" role="status" class="notice" hidden></div>
 <section class="page" id="overview">

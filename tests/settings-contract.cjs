@@ -140,3 +140,5 @@ vm.runInContext("renderBudget()",ctx);
 assert.equal($("budget").textContent,"Off");
 assert.equal($("actual-spend").textContent,"Managed alerts removed.");
 console.log("Budget settings DOM contract passed (simulated DOM, no browser)");
+
+require("./auth-contract.cjs");
