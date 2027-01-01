@@ -10,7 +10,7 @@ class Node {
 }
 function walk(n){return [n,...n.children.flatMap(walk)];}
 const elements=new Map();
-const $=id=>{if(!elements.has(id))elements.set(id,new Node("div"));return elements.get(id);};
+const $=id=>{if(id.startsWith("instance-price-")&&elements.has("config-form")){const embedded=walk(elements.get("config-form")).find(n=>n.id===id);if(embedded)return embedded;}if(!elements.has(id))elements.set(id,new Node("div"));return elements.get(id);};
 const submitted=[],pages=[],requests=[];
 const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],config:{
  region:"eu-west-2",bedrock_region:"eu-west-2",instance_type:"m7i-flex.large",root_gb:24,workspace_gb:40,
@@ -33,6 +33,36 @@ assert.equal(flag("vscode").checked,true);
 assert.equal(flag("docker").checked,true);
 assert.equal(Number(find("diagnostic_interval_minutes").value),5);
 assert.equal(find("root_gb").disabled,true);
+// Compare every supported instance before installation, with prices tied to the region.
+const priceText=()=>walk($("instance-price-preview")).map(n=>n.textContent).join(" ");
+const rerenderPrices=()=>vm.runInContext("renderConfig()",ctx);
+assert.equal(find("instance_type").children.length,9);
+assert.equal($("instance-price-comparison").children.length,9);
+assert.match(priceText(),/\$0\.1107\/h/);
+assert.match(priceText(),/2 vCPU · 8 GiB RAM/);
+assert.match(priceText(),/\$6\.64/);
+assert.match(priceText(),/London reference estimate/);
+find("instance_type").value="t3a.medium";find("instance_type").onchange();
+assert.match(priceText(),/\$0\.0425\/h/);
+assert.match(priceText(),/\$2\.55/);
+assert.match(priceText(),/62% less/);
+assert.match(priceText(),/Burstable CPU/);
+state.compute_catalog={region:"eu-west-2",checked_at:"2027-01-01T10:00:00Z",prices:{"t3a.medium":0.05,"m7i-flex.large":0.12}};
+rerenderPrices();
+assert.equal(find("instance_type").value,"t3a.medium","price polling preserves selection");
+assert.match(priceText(),/\$0\.0500\/h/);
+assert.match(priceText(),/AWS list price · 2027-01-01/);
+find("hourly_compute_cents").value=7;find("hourly_compute_cents").oninput();
+assert.match(priceText(),/\$0\.0700\/h/);
+assert.match(priceText(),/Manual override/);
+find("hourly_compute_cents").value=0;find("hourly_compute_cents").oninput();
+state.config.region="eu-north-1";rerenderPrices();
+assert.match(priceText(),/Price unavailable/);
+assert.doesNotMatch(priceText(),/London reference estimate/);
+state.config.region="eu-west-2";delete state.compute_catalog;
+find("instance_type").value="m7i-flex.large";rerenderPrices();
+console.log("Regional instance comparison, live pricing, manual override and pending prices passed");
+
 assert.ok(walk($("settings-urls")).some(n=>n.textContent==="https://example.tail123.ts.net:8447/hub"));
 assert.ok(walk($("settings-urls")).some(n=>n.textContent==="https://example.tail123.ts.net:8451/"));
 assert.ok(walk($("cost-breakdown")).some(n=>n.textContent.includes("64 GiB")));

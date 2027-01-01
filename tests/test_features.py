@@ -198,7 +198,7 @@ class Costs(unittest.TestCase):
     def test_disabled_price_insights_never_fetch_prices(self):
         s=state();s["features"]=DEFAULT|{"cost_insights":False}
         w=workspace("stopped");w.owned_instances.return_value=None;w.env["PRICE_LOOKUP"]="true"
-        step(s,w,NOW);w.hourly_price.assert_not_called();w.gp3_price.assert_not_called()
+        step(s,w,NOW);w.hourly_price.assert_not_called();w.instance_prices.assert_not_called();w.gp3_price.assert_not_called()
     def test_gp3_price_uses_unique_positive_storage_price(self):
         pricing=Mock()
         pricing.get_products.return_value={"PriceList":[json.dumps({"product":{"productFamily":"Storage"},"terms":{"OnDemand":{"term":{"priceDimensions":{"item":{"unit":"GB-Mo","beginRange":"0","endRange":"Inf","pricePerUnit":{"USD":"0.0928"}}}}}}})]}

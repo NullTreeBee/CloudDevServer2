@@ -27,7 +27,7 @@ default selections.
 | GitHub sign-in | Disable browser device login, retaining existing Git credentials. |
 | Managed AI gateway | Disable the managed gateway and Bedrock token timer where configured. Requires OpenCode. Provider configuration and encrypted keys are retained. |
 | Cost insights | Stop new price lookups and sizing samples; cached estimates remain available. |
-| Sizing advice | Independently stop sizing samples and alternative instance lookups. |
+| Sizing advice | Stop workload samples and automatic recommendations. The instance picker can still use cached regional prices when Cost insights is enabled. |
 | Rootless Docker | Stop/disable only the developer’s systemd Docker service. Stop containers first; container data is retained. |
 | AI usage display | Hide the AI usage page and summary. Safety accounting and model request limits continue. |
 | Maximum parallel agents | Enforce 1–8 simultaneous browser-managed Codex turns, with the existing one-turn-per-worktree rule. |
@@ -57,6 +57,35 @@ The controller verifies the hash returned by a fixed SSM document; it never
 sends arbitrary shell commands. Only the known private tool services and
 Tailscale ports can be changed. Re-pairing and Hub updates respect the root-owned
 policy. If Tailscale is not enrolled, pairing will apply the saved policy.
+
+## Choosing an EC2 instance
+
+Open **Settings → Workspace configuration → Instance type**, including during
+initial setup. The selector lists supported sizes with RAM and USD hourly
+Linux on-demand estimates; **Compare all instance prices** explains the vCPU
+and memory differences. Selecting a size previews the compute-only cost of
+the configured session and monthly runtime allowance without changing or
+starting the instance. The same estimate is shown in the setup review.
+
+The default, **m7i-flex.large**, has 2 vCPUs and 8 GiB RAM. It is not the most
+expensive option. For light work, t3a.medium (2 vCPUs, 4 GiB) is generally
+cheaper; t3a.large preserves 8 GiB of memory at a lower typical rate.
+Both T3 families use CPU credits: sustained builds can slow down in standard
+credit mode, so use recent workload measurements when resizing.
+
+With Cost insights enabled, the lifecycle worker requests all supported
+instance types from the existing AWS Price List API using a bounded query.
+It caches regional quotes, with their date, and refreshes at most daily
+during normal idle reconciliation (also after an instance configuration
+change). No new AWS resources or permissions are needed. If a regional
+quote is missing, London installations can use explicitly dated reference
+estimates from the AWS Price List published 29 December 2026, as indexed
+by [Lube](https://lube.work/compute-prices/instance/m7i-flex.large); other
+regions show an unavailable quote rather than a London price. These reference
+rates are not billing data. Manual hourly overrides apply to the selected
+instance and are identified separately. The comparison uses list/reference
+prices, not the override. All estimates exclude EBS, public IPv4, data
+transfer, AI, taxes, discounts and any other account charges.
 
 ## Workspace budget monitoring
 

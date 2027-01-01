@@ -31,12 +31,15 @@ an explicit spending limit and authorization. It does not modify V1.
    valid browser session opens the dashboard directly. Sign-out clears the local
    session and returns to Cognito. If authentication is interrupted, use the retry
    control. Safari → Share → Add to Home Screen. No AWS keys or passwords are entered
-   into the controller.
+   into the controller. The controller includes a branded Home Screen icon;
+remove and re-add an existing shortcut if iOS retains the old icon.
 
 ## Workspace
 
 On Overview, select **Continue setup**. Review the saved compute, storage,
-runtime limits, budget alert scope and optional features. Edit workspace settings,
+runtime limits, budget alert scope and optional features. The compute price
+preview and instance comparison show the estimated hourly and runtime costs.
+Edit workspace settings,
 budget alerts or features if needed, review and approve any changes, and return to Workspace
 setup. See [Settings and cost-conscious operation](settings-and-costs.md).
 Select **Review installation**, then **Approve plan** to create and start EC2.

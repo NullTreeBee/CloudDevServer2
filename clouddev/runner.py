@@ -313,6 +313,36 @@ class Workspace:
                         except (InvalidOperation,TypeError):pass
         return values.pop() if len(values)==1 else None
 
+    def instance_prices(self,region):
+        """Fetch all selectable regional Linux on-demand prices in a bounded query."""
+        from clouddev.config import INSTANCE_TYPES
+        from decimal import Decimal, InvalidOperation
+        if not self.pricing:return {}
+        filters={"regionCode":region,"operatingSystem":"Linux","tenancy":"Shared",
+            "preInstalledSw":"NA","capacitystatus":"Used","licenseModel":"No License required",
+            "productFamily":"Compute Instance"}
+        request={"ServiceCode":"AmazonEC2","Filters":[
+            {"Type":"TERM_MATCH","Field":k,"Value":v} for k,v in filters.items()]+[
+            {"Type":"ANY_OF","Field":"instanceType","Value":",".join(sorted(INSTANCE_TYPES))}],"MaxResults":100}
+        values={}
+        for _ in range(3):
+            page=self.pricing.get_products(**request)
+            for raw in page.get("PriceList",[]):
+                item=json.loads(raw);product=item.get("product",{})
+                size=product.get("attributes",{}).get("instanceType")
+                if size not in INSTANCE_TYPES or product.get("productFamily")!="Compute Instance":continue
+                for term in item.get("terms",{}).get("OnDemand",{}).values():
+                    for dim in term.get("priceDimensions",{}).values():
+                        if dim.get("unit")!="Hrs" or dim.get("beginRange")!="0" or dim.get("endRange")!="Inf":continue
+                        try:
+                            price=Decimal(dim.get("pricePerUnit",{}).get("USD","invalid"))
+                            if price.is_finite() and 0<price<1000:values.setdefault(size,set()).add(float(price))
+                        except (InvalidOperation,TypeError):pass
+            if not page.get("NextToken"):
+                return {size:rates.pop() for size,rates in values.items() if len(rates)==1}
+            request["NextToken"]=page["NextToken"]
+        return {}  # An incomplete catalogue is not a verified quote.
+
     def gp3_price(self,region):
         """Regional gp3 storage price per GB-month; never infer on ambiguity."""
         from decimal import Decimal, InvalidOperation
@@ -508,20 +538,21 @@ def step(state, workspace, now):
         if not active(out) and flags["cost_insights"] and workspace.env.get("PRICE_LOOKUP")=="true":
             last=out.get("compute_price_checked_at")
             identity=config["region"]+"/"+config["instance_type"]
-            if not last or out.get("compute_price_identity")!=identity or (now-datetime.fromisoformat(last)).total_seconds()>=86400:
+            if not last or out.get("compute_price_schema")!=1 or out.get("compute_price_identity")!=identity or (now-datetime.fromisoformat(last)).total_seconds()>=86400:
                 out["compute_price_checked_at"]=iso(now);out["compute_price_identity"]=identity
+                out["compute_price_schema"]=1
                 out.pop("compute_price_usd",None);out.pop("compute_alternatives",None)
                 try:
-                    if not config.get("hourly_compute_cents"):
-                        price=workspace.hourly_price(config["region"],config["instance_type"])
-                        if price is not None:out["compute_price_usd"]=price
-                    candidates={}
-                    for size in (("t3a.medium","t3a.large","t3.medium","t3.large") if flags["sizing_advice"] else ()):
-                        if size!=config["instance_type"]:
-                            value=workspace.hourly_price(config["region"],size)
-                            if value is not None:candidates[size]=value
-                    out["compute_alternatives"]=candidates
+                    prices=workspace.instance_prices(config["region"]) if not config.get("hourly_compute_cents") or flags["sizing_advice"] else {}
+                    if isinstance(prices,dict) and prices:
+                        out["compute_catalog"]={"region":config["region"],"checked_at":iso(now),"prices":prices}
                 except Exception:pass
+                catalog=out.get("compute_catalog",{})
+                prices=catalog.get("prices",{}) if catalog.get("region")==config["region"] else {}
+                if not config.get("hourly_compute_cents") and config["instance_type"] in prices:
+                    out["compute_price_usd"]=prices[config["instance_type"]]
+                out["compute_alternatives"]={size:price for size,price in prices.items()
+                    if flags["sizing_advice"] and size!=config["instance_type"]}
                 try:
                     storage=workspace.gp3_price(config["region"]) if not config.get("gp3_monthly_mills_per_gib") else None
                     if storage is not None:out["storage_price_usd"]=storage

@@ -110,6 +110,8 @@ function renderJob(job,controls){
     if(job.action==="install"){
       const scope=job.plan.current.budget_scope||"workspace";
       box.append(element("p","Creates and starts "+job.plan.current.instance_type+" with "+job.plan.current.root_gb+" GiB system storage and the persistent workspace disk. Compute charges begin when EC2 starts."));
+      const rate=effectiveInstanceRate(job.plan.current);
+      if(rate)box.append(element("p","Estimated compute: "+rateLabel(rate)+" · "+moneyEstimate(rate,job.plan.current.monthly_runtime_hours)+" at the monthly runtime allowance ("+priceSource(rate)+"). Storage, network, AI and taxes are additional."));
       box.append(element("p",scope==="off"?"Budget monitoring is disabled.":"Also authorizes "+(scope==="account"?"billing-account-wide":"workspace-tagged")+" alerts at $"+job.plan.current.monthly_budget_usd+"/month and $"+job.plan.current.ergo_monthly_budget_usd+"/month for Bedrock. Alerts are not spending caps. AWS Budgets may enable Cost Explorer on the billing account."));
     }
     if(job.action==="configure-budget")box.append(element("p",job.plan.proposed.budget_scope==="account"?"This explicitly includes all workloads in the AWS billing account, including linked accounts when this is the payer. Alerts only; no automatic AWS Budget Actions.":job.plan.proposed.budget_scope==="off"?"Removes only this installation’s two budget alerts. Runtime and AI request limits remain active.":"Filters costs to this installation’s billing tags. Unattributed charges may be missed; alerts are not caps. AWS Budgets may enable Cost Explorer on the billing account."));
@@ -146,8 +148,95 @@ const featureValues=()=>({...featureDefaults,...state?.features});
 function featureEffective(value=featureValues()){
   return {...value,projects:value.hub&&value.projects,previews:value.hub&&value.projects&&value.previews,github_login:value.hub&&value.projects&&value.github_login,managed_ai:value.opencode&&value.managed_ai,sizing_advice:value.cost_insights&&value.sizing_advice};
 }
+// London reference estimates from AWS Price List (29 Dec 2026), as indexed
+// by https://lube.work/compute-prices/instance/ . Never use these in another region.
+const instanceSpecs={
+  "t3a.medium":[2,4,"Low-cost, light development",0.0425],
+  "t3.medium":[2,4,"Light development",0.0472],
+  "t3a.large":[2,8,"Value choice for editors and agents",0.0850],
+  "t3.large":[2,8,"Editors and agents",0.0944],
+  "m7i-flex.large":[2,8,"Default · newer general-purpose CPU",0.1107],
+  "t3a.xlarge":[4,16,"Larger builds and multitasking",0.1699],
+  "t3.xlarge":[4,16,"Larger builds and multitasking",0.1888],
+  "t3a.2xlarge":[8,32,"Heavy parallel workloads",0.3398],
+  "t3.2xlarge":[8,32,"Heavy parallel workloads",0.3776]
+};
+function instanceRate(size,cfg=state.config){
+  const valid=x=>typeof x==="number"&&Number.isFinite(x)&&x>0;
+  const region=cfg.region, catalogue=state.compute_catalog;
+  if(catalogue?.region===region&&valid(catalogue.prices?.[size])){
+    return {price:catalogue.prices[size],source:"AWS list price",date:catalogue.checked_at};
+  }
+  // Older runner versions report only a subset of alternatives.
+  if(state.compute_price_identity===region+"/"+state.config.instance_type){
+    const value=size===state.config.instance_type?state.compute_price_usd:state.compute_alternatives?.[size];
+    if(valid(value))return {price:value,source:"AWS list price",date:state.compute_price_checked_at};
+  }
+  if(region==="eu-west-2"&&instanceSpecs[size])return {price:instanceSpecs[size][3],source:"London reference estimate",date:"2026-12-29"};
+  return null;
+}
+const rateLabel=rate=>rate?"$"+rate.price.toFixed(4)+"/h":"Price unavailable";
+const moneyEstimate=(rate,hours)=>"$"+(rate.price*hours).toFixed(2);
+function effectiveInstanceRate(cfg){
+  if(Number(cfg.hourly_compute_cents)>0)return {price:Number(cfg.hourly_compute_cents)/100,source:"Manual override"};
+  return instanceRate(cfg.instance_type,cfg);
+}
+function priceSource(rate){
+  if(!rate)return "Regional AWS price not yet available";
+  const date=rate.date?new Date(rate.date):null;
+  return rate.source+(date&&Number.isFinite(date.getTime())?" · "+date.toISOString().slice(0,10):"");
+}
+function selectedInstanceConfig(form){
+  const cfg={...state.config};
+  for(const name of ["instance_type","hourly_compute_cents","max_session_hours","monthly_runtime_hours"]){
+    const field=form.elements.namedItem(name);
+    if(field&&!field.disabled)cfg[name]=name==="instance_type"?field.value:Number(field.value);
+  }
+  return cfg;
+}
+let instanceOptionsKey=null,instancePreviewKey=null;
+function renderInstancePricing(form){
+  const select=form.elements.namedItem("instance_type");
+  const preview=$("instance-price-preview"),compare=$("instance-price-comparison");
+  const cfg=selectedInstanceConfig(form),rates=Object.fromEntries(Object.keys(instanceSpecs).map(size=>[size,instanceRate(size,cfg)]));
+  const optionsKey=JSON.stringify([cfg.region,rates]);
+  if(optionsKey!==instanceOptionsKey){
+    instanceOptionsKey=optionsKey;
+    const selection=select.value;
+    select.replaceChildren(...Object.entries(instanceSpecs).map(([size,[cpu,ram]])=>{
+      const option=element("option",size+" · "+ram+" GiB · "+rateLabel(rates[size]));
+      option.value=size;return option;
+    }));
+    select.value=selection;
+    compare.replaceChildren(...Object.entries(instanceSpecs).map(([size,[cpu,ram]])=>{
+      const row=element("div","","instance-price-row"),name=element("div","","instance-price-name"),price=element("div","","instance-price-number");
+      name.append(element("strong",size),element("small",cpu+" vCPU · "+ram+" GiB"+(size==="m7i-flex.large"?" · Default":"")));
+      price.append(element("strong",rateLabel(rates[size])),element("small",rates[size]?.source==="London reference estimate"?"Reference estimate":rates[size]?"AWS list price":"Awaiting price"));
+      row.append(name,price);return row;
+    }));
+  }
+  const key=JSON.stringify([cfg,rates[cfg.instance_type]]);
+  if(key===instancePreviewKey)return;
+  instancePreviewKey=key;
+  const spec=instanceSpecs[cfg.instance_type],rate=effectiveInstanceRate(cfg);
+  if(!spec){preview.replaceChildren();return;}
+  const [cpu,ram,description]=spec,head=element("div","","instance-price-heading");
+  head.append(element("strong",rateLabel(rate)),element("span",cpu+" vCPU · "+ram+" GiB RAM"));
+  const estimates=element("div","","instance-price-estimates");
+  for(const [label,hours] of [[cfg.max_session_hours+"h session",cfg.max_session_hours],[cfg.monthly_runtime_hours+"h/month",cfg.monthly_runtime_hours]]){
+    const cell=element("div","");cell.append(element("small",label),element("strong",rate&&Number.isFinite(hours)&&hours>0?moneyEstimate(rate,hours):"Not available"));estimates.append(cell);
+  }
+  preview.replaceChildren(head,element("p",description,"instance-description"),estimates,element("p",priceSource(rate),"instance-price-source"));
+  const baseline=rates["m7i-flex.large"];
+  if(rate&&baseline&&rate.source===baseline.source&&cfg.instance_type!=="m7i-flex.large"){
+    const diff=(rate.price/baseline.price-1)*100;
+    if(Math.abs(diff)>=1)preview.append(element("p",Math.round(Math.abs(diff))+"% "+(diff<0?"less":"more")+" compute cost than the default.","instance-price-source"));
+  }
+  if(cfg.instance_type.startsWith("t3"))preview.append(element("p","Burstable CPU: sustained builds may slow down when CPU credits run out.","instance-price-source"));
+  if(rate?.source==="Manual override")preview.append(element("p","Your override applies to the selected instance. Clear it to use the regional AWS rate.","instance-price-source"));
+}
 const fields=[
- ["Compute and storage","instance_type","Instance type","select",["m7i-flex.large","t3a.medium","t3a.large","t3a.xlarge","t3a.2xlarge","t3.medium","t3.large","t3.xlarge","t3.2xlarge"]],
+ ["Compute and storage","instance_type","Instance type","select",Object.keys(instanceSpecs)],
  ["Compute and storage","root_gb","Root disk (GiB)","number",20,16384],["Compute and storage","workspace_gb","Workspace disk (GiB; grow only)","number",20,16384],
  ["Runtime and idle safety","max_session_hours","Session limit (hours)","number",1,24],["Runtime and idle safety","monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
  ["Runtime and idle safety","idle_minutes","Idle stop (minutes; 0 disables, minimum 15)","number",0,240],
@@ -166,7 +255,7 @@ let renderedConfigRevision=null,renderedFeaturesRevision=null;
 function renderConfig(){
   const revision=state.config_revision+":"+!!state.instance_id;
   if(renderedConfigRevision!==revision){
-    renderedConfigRevision=revision;const form=$("config-form");form.replaceChildren();
+    renderedConfigRevision=revision;const form=$("config-form");form.replaceChildren();instanceOptionsKey=null;instancePreviewKey=null;
     form.append(element("h2","Workspace configuration"),element("p","Stop the workspace before changing these settings. System disk and hard runtime limits are locked once installed."));
     let last=null;
     for(const [group,name,label,type,min,max] of fields){
@@ -177,12 +266,24 @@ function renderConfig(){
       input.name=name;input.disabled=name==="region"||name==="bedrock_region"||name==="agent_concurrency"||name==="enable_ergo"||!!state.instance_id&&immutable.has(name);
       if(type==="checkbox")input.checked=!!state.config[name];else input.value=state.config[name]??(name==="diagnostic_interval_minutes"?5:type==="number"?0:"");
       wrapper.append(input);form.append(wrapper);
+      if(name==="instance_type"){
+        const preview=element("div","","instance-price-preview");preview.id="instance-price-preview";
+        const compare=element("details","","instance-compare"),list=element("div","","instance-price-list");
+        list.id="instance-price-comparison";
+        compare.append(element("summary","Compare all instance prices"),list,
+          element("p","Linux on-demand compute, US dollars in "+state.config.region+". Reference estimates are dated; unavailable prices are not guessed. Storage, IP addresses, data transfer, AI and taxes are extra.","instance-price-source"));
+        form.append(preview,compare);
+      }
+    }
+    for(const name of ["instance_type","hourly_compute_cents","max_session_hours","monthly_runtime_hours"]){
+      const field=form.elements.namedItem(name);field.onchange=field.oninput=()=>renderInstancePricing(form);
     }
     const save=element("button","Review configuration changes","primary");save.type="submit";form.append(save);
     form.onsubmit=e=>{e.preventDefault();const next={...state.config};for(const [,name,,type] of fields){
       const field=form.elements.namedItem(name);if(!field.disabled)next[name]=type==="checkbox"?field.checked:type==="number"?Number(field.value):field.value;
     }submitJob("configure",next);};
   }
+  renderInstancePricing($("config-form"));
   const live=state.jobs.some(j=>!terminal.has(j.status));$("config-form").querySelector("button").disabled=live||busy||!!state.instance_id&&state.power!=="stopped";
   const form=$("feature-form"),f=featureValues(),same=state.features_applied&&Object.keys(f).every(k=>f[k]===state.features_applied[k]);
   $("feature-status").textContent=!state.instance_id?"Saved preferences apply when you install.":same?"Saved and verified on the workspace.":state.power==="stopped"?"Saved preferences will be applied on the next start.":"Settings not yet verified on the workspace. Review and apply changes (or retry).";
@@ -510,9 +611,11 @@ function renderSetup(live,power){
   const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features","configure-budget"].includes(j.action));
   $("setup-error").hidden=!(error?.status==="failed"&&["review","failed"].includes(stage));
   $("setup-error-text").textContent=error?.error||"Check Activity for the operation result.";
-  const cfg=state.config,flags=featureEffective();
+  const cfg=state.config,flags=featureEffective(),rate=effectiveInstanceRate(cfg);
   const summary=[
     ["Instance",cfg.instance_type+" · "+cfg.region],
+    ["Compute price",rate?rateLabel(rate)+" · "+priceSource(rate):"Regional quote pending"],
+    ["Compute at runtime limit",rate?moneyEstimate(rate,cfg.monthly_runtime_hours)+"/month (excludes other costs)":"Price unavailable"],
     ["Storage",cfg.root_gb+" GiB system · "+cfg.workspace_gb+" GiB workspace"],
     ["Runtime limits",cfg.max_session_hours+"h per session · "+cfg.monthly_runtime_hours+"h/month"],
     ["Budget alerts",savedBudget().budget_scope==="off"?"Disabled":"$"+cfg.monthly_budget_usd+" per month · "+(savedBudget().budget_scope==="account"?"account-wide":"workspace only")]

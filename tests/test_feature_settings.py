@@ -32,7 +32,7 @@ class AdditionalCostSettings(unittest.TestCase):
         s["config"]["diagnostic_interval_minutes"]=0
         ws=workspace();ws.env.update(PRICE_LOOKUP="true",DIAGNOSTICS_DOCUMENT="diagnose")
         s=step(s,ws,NOW)
-        ws.hourly_price.assert_not_called();ws.diagnostics.assert_not_called()
+        ws.hourly_price.assert_not_called();ws.instance_prices.assert_not_called();ws.diagnostics.assert_not_called()
         s.update(runtime_month=NOW.strftime("%Y-%m"),runtime_seconds=60*3600)
         step(s,ws,NOW+timedelta(minutes=1))
         ws.ec2.stop_instances.assert_called_once_with(InstanceIds=["i-test"])
@@ -42,7 +42,7 @@ class AdditionalCostSettings(unittest.TestCase):
         s["config"].update(hourly_compute_cents=8,gp3_monthly_mills_per_gib=93,diagnostic_interval_minutes=0)
         ws=workspace();ws.env.update(PRICE_LOOKUP="true",DIAGNOSTICS_DOCUMENT="diagnose")
         step(s,ws,NOW)
-        ws.hourly_price.assert_not_called();ws.gp3_price.assert_not_called()
+        ws.hourly_price.assert_not_called();ws.instance_prices.assert_not_called();ws.gp3_price.assert_not_called()
         ws.diagnostics.assert_not_called()
 
     def test_idle_or_notification_policy_keeps_safety_diagnostics(self):
