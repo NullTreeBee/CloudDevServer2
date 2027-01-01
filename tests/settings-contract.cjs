@@ -4,13 +4,16 @@ const source=fs.readFileSync(require("node:path").join(__dirname,"../controller/
 class Node {
   constructor(tag,text=""){this.tagName=tag;this.textContent=text;this.children=[];this.value="";this.checked=false;this.disabled=false;}
   append(...nodes){this.children.push(...nodes);}
+  setAttribute(name,value){this[name]=value;}
+  removeAttribute(name){delete this[name];}
+  focus(){this.focused=true;}
   replaceChildren(...nodes){this.children=[...nodes];}
   querySelector(tag){return walk(this).find(n=>n.tagName===tag);}
   get elements(){return {namedItem:n=>walk(this).find(x=>x.name===n)};}
 }
 function walk(n){return [n,...n.children.flatMap(walk)];}
 const elements=new Map();
-const $=id=>{if(id.startsWith("instance-price-")&&elements.has("config-form")){const embedded=walk(elements.get("config-form")).find(n=>n.id===id);if(embedded)return embedded;}if(!elements.has(id))elements.set(id,new Node("div"));return elements.get(id);};
+const $=id=>{if((id.startsWith("instance-price-")||id.startsWith("workspace-")||id.startsWith("preset-"))&&elements.has("config-form")){const embedded=walk(elements.get("config-form")).find(n=>n.id===id);if(embedded)return embedded;}if(!elements.has(id))elements.set(id,new Node("div"));return elements.get(id);};
 const submitted=[],pages=[],requests=[];
 const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],config:{
  region:"eu-west-2",bedrock_region:"eu-west-2",instance_type:"m7i-flex.large",root_gb:24,workspace_gb:40,
@@ -33,6 +36,34 @@ assert.equal(flag("vscode").checked,true);
 assert.equal(flag("docker").checked,true);
 assert.equal(Number(find("diagnostic_interval_minutes").value),5);
 assert.equal(find("root_gb").disabled,true);
+assert.equal(find("max_session_hours").disabled,true);
+assert.equal(find("monthly_runtime_hours").disabled,true);
+assert.equal(Number(find("workspace_gb").min),40);
+assert.ok(!$("workspace-advanced").open,"advanced settings start collapsed");
+assert.ok(!$("workspace-instance-options").open,"all-instance comparison starts collapsed");
+const initialSize=find("instance_type").value;
+const presets=walk(form).filter(n=>n.id?.startsWith("preset-"));
+assert.equal(presets.length,4);
+assert.equal($("preset-m7i-flex.large")["aria-pressed"],"true");
+const beforePreset={storage:find("workspace_gb").value,session:find("max_session_hours").value,month:find("monthly_runtime_hours").value};
+$("preset-t3a.large").onclick();
+assert.equal(find("instance_type").value,"t3a.large");
+assert.equal($("preset-t3a.large")["aria-pressed"],"true");
+assert.equal($("preset-m7i-flex.large")["aria-pressed"],"false");
+assert.deepEqual({storage:find("workspace_gb").value,session:find("max_session_hours").value,month:find("monthly_runtime_hours").value},beforePreset);
+assert.equal(submitted.length,0,"machine choice does not request an operation");
+state.storage_price_usd=0.0928;
+rerenderPricesForStorage();
+function rerenderPricesForStorage(){vm.runInContext("renderConfig()",ctx);}
+assert.match($("workspace-storage-estimate").textContent,/64 GiB total.*\$5\.94\/month/);
+find("workspace_gb").value=60;find("workspace_gb").oninput();
+assert.match($("workspace-storage-estimate").textContent,/84 GiB total.*\$7\.80\/month/);
+find("workspace_gb").value=40;find("workspace_gb").oninput();
+delete state.storage_price_usd;
+
+$("preset-m7i-flex.large").onclick();
+assert.equal(find("instance_type").value,initialSize);
+
 // Compare every supported instance before installation, with prices tied to the region.
 const priceText=()=>walk($("instance-price-preview")).map(n=>n.textContent).join(" ");
 const rerenderPrices=()=>vm.runInContext("renderConfig()",ctx);
@@ -75,6 +106,15 @@ feature.onsubmit({preventDefault(){}});
 assert.equal(submitted[0].action,"configure-features");
 assert.equal(submitted[0].config.docker,false);
 find("instance_type").value="t3a.medium";
+find("workspace_gb").value=20;
+form.onsubmit({preventDefault(){}});
+assert.equal(submitted.length,1,"reject disk shrink before requesting approval");
+assert.equal(find("workspace_gb").focused,true);
+find("workspace_gb").value=40;
+find("diagnostic_interval_minutes").value=2;
+form.onsubmit({preventDefault(){}});
+assert.equal(submitted.length,1,"reject inconsistent diagnostics");
+assert.equal($("workspace-advanced").open,true,"reveal invalid advanced field");
 find("diagnostic_interval_minutes").value="0";
 form.onsubmit({preventDefault(){}});
 assert.equal(submitted[1].action,"configure");
@@ -83,7 +123,41 @@ assert.equal(submitted[1].config.max_session_hours,2);
 assert.equal(submitted[1].config.workspace_gb,40);
 assert.equal(submitted[1].config.monthly_budget_usd,25);
 assert.equal(submitted[1].config.diagnostic_interval_minutes,0);
-console.log("Settings DOM contract passed (simulated DOM, no browser)");
+// Unrelated budget and feature revisions must not destroy a draft.
+find("workspace_gb").value=60;
+state.config_revision++;
+state.config.monthly_budget_usd=30;
+rerenderPrices();
+assert.equal(Number(find("workspace_gb").value),60);
+state.config.monthly_budget_usd=25;
+find("workspace_gb").value=40;
+// A running machine or emergency stop cannot submit workspace changes.
+state.power="running";rerenderPrices();
+const reviewButton=()=>walk(form).find(n=>n.type==="submit");
+assert.equal(reviewButton().disabled,true);
+form.onsubmit({preventDefault(){}});
+assert.equal(submitted.length,2);
+state.power="stopped";state.stop_requested={};rerenderPrices();
+assert.equal(reviewButton().disabled,true);
+delete state.stop_requested;rerenderPrices();assert.equal(reviewButton().disabled,false);
+// Verify the human-readable plan retains the original digest.
+const configPlan={id:"configure-review",action:"configure",status:"awaiting-approval",step:"accepted",plan_digest:"machine-digest",plan:{current:{...state.config},proposed:{...state.config,instance_type:"t3a.large"}}};
+ctx.configPlan=configPlan;
+const plan=vm.runInContext("renderJob(configPlan,true)",ctx);
+assert.ok(walk(plan).some(n=>n.textContent==="Instance type"));
+assert.ok(walk(plan).some(n=>n.textContent==="m7i-flex.large → t3a.large"));
+walk(plan).find(n=>n.textContent==="Approve plan").onclick();
+assert.equal(requests.at(-1).data.digest,"machine-digest");
+console.log("Guided workspace settings, immutable limits, validation and approval passed");
+// Independent settings categories and setup budget link.
+const navStart=source.indexOf("const settingsSections=");
+const navEnd=source.indexOf("function showPage(id){",navStart);
+vm.runInContext(source.slice(navStart,navEnd),ctx);
+vm.runInContext('selectSettingsSection("budget-settings")',ctx);
+assert.equal($("cost-settings").hidden,false);assert.equal($("configuration-settings").hidden,true);
+vm.runInContext('selectSettingsSection("configuration-settings")',ctx);
+assert.equal($("configuration-settings").hidden,false);assert.equal($("cost-settings").hidden,true);
+console.log("Focused settings navigation contract passed");
 
 // The first-time install action lives exclusively in the setup page.
 const html=fs.readFileSync(require("node:path").join(__dirname,"../controller/index.html"),"utf8");
@@ -93,6 +167,14 @@ assert.ok(!html.slice(html.indexOf('id="server-control"'),html.indexOf('id="sess
 function setup(){vm.runInContext('renderSetup(state.jobs.find(j=>!terminal.has(j.status)),state.power)',ctx);}
 state.instance_id=null;state.power="absent";state.tailnet_dns=null;state.jobs=[];
 state.config.instance_type="t3a.medium";state.features=submitted[0].config;
+rerenderPrices();
+assert.equal(find("max_session_hours").disabled,false);
+assert.equal(find("root_gb").disabled,false);
+assert.equal(Number(find("workspace_gb").min),40,"persistent EBS exists before compute");
+find("max_session_hours").value=5;find("monthly_runtime_hours").value=3;
+form.onsubmit({preventDefault(){}});
+assert.equal(submitted.length,2,"reject session longer than monthly allowance");
+find("max_session_hours").value=2;find("monthly_runtime_hours").value=60;
 setup();
 assert.equal($("server-control").hidden,true);
 assert.equal($("setup-panel").hidden,false);
@@ -101,6 +183,7 @@ assert.equal($("setup-install").disabled,false);
 assert.equal($("back-to-setup").hidden,false);
 assert.ok(walk($("setup-config-summary")).some(n=>n.textContent.includes("t3a.medium")));
 assert.ok(!$("setup-features-summary").textContent.includes("VS Code"));
+assert.ok(walk($("setup-cost-summary")).some(n=>n.textContent.includes("2h per session")));
 $("setup-next").onclick();assert.equal(pages.at(-1),"setup");
 const job={id:"job-1",action:"install",status:"awaiting-approval",step:"accepted",plan_digest:"digest",plan:{current:state.config,proposed:null}};
 state.jobs=[job];setup();

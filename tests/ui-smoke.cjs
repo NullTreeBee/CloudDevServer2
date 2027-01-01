@@ -43,6 +43,14 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await page.getByRole("button",{name:"Start",exact:true}).isEnabled(),true);
   assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),false);
   await page.getByRole("button",{name:"Settings"}).click();
+  assert.equal(await page.locator("#configuration-settings").isVisible(),true);
+  assert.equal(await page.locator("#feature-settings").isVisible(),false);
+  assert.equal(await page.locator("#workspace-advanced").evaluate(n=>n.open),false);
+  await page.getByRole("button",{name:/Balanced/}).click();
+  assert.equal(await page.locator('[name="instance_type"]').inputValue(),"t3a.large");
+  assert.equal(await page.locator('[name="workspace_gb"]').inputValue(),"40");
+  assert.equal(calls.length,0);
+  await page.getByText("All instance types & price comparison",{exact:true}).click();
   await page.locator('[name="instance_type"]').selectOption("t3.medium");
   await page.getByRole("button",{name:"Review configuration changes"}).click();
   await page.getByRole("button",{name:"Overview"}).click();
@@ -54,8 +62,10 @@ const server=http.createServer(async(req,res)=>{
   // Simulate the reviewed operation completing and a settings page refresh.
   state.jobs=[];state.config_revision=1;await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
   await page.getByRole("button",{name:"Settings",exact:true}).click();
-  await page.getByRole("heading",{name:"Optional features"}).waitFor();
+  await page.getByRole("button",{name:"Connections",exact:true}).click();
   assert.equal(await page.getByText("https://example.tail123.ts.net:8445/",{exact:true}).isVisible(),true);
+  await page.getByRole("button",{name:"Tools & features",exact:true}).click();
+  await page.getByRole("heading",{name:"Optional features"}).waitFor();
   await page.getByRole("button",{name:"Lean workspace"}).click();
   assert.equal(await page.locator('#feature-form [name="vscode"]').isChecked(),false);
   assert.equal(await page.locator('#feature-form [name="docker"]').isChecked(),false);
@@ -69,9 +79,10 @@ const server=http.createServer(async(req,res)=>{
   await page.getByText("queued · accepted").first().waitFor();
   state.jobs=[];state.config_revision=2;state.features=calls[2].config;state.features_applied=state.features;
   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
-  await page.getByRole("button",{name:"Workspace",exact:true}).click();
+  await page.locator("nav").getByRole("button",{name:"Workspace",exact:true}).click();
   assert.equal(await page.locator('#links').getByRole("link",{name:"VS Code",exact:true}).count(),0);
   await page.getByRole("button",{name:"Settings",exact:true}).click();
+  await page.getByRole("button",{name:"Costs",exact:true}).click();
   await page.getByRole("heading",{name:"Costs and savings"}).waitFor();
   assert.equal(await page.getByText("Immutable GitHub releases; no separate signing key",{exact:true}).count(),1);
   // The maintenance list reserves exactly one row per component. Review,

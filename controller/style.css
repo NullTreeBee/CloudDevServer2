@@ -73,3 +73,42 @@
 .instance-price-row strong{font-size:13px;overflow-wrap:anywhere}
 .instance-price-number{text-align:right;font-variant-numeric:tabular-nums}
 .instance-price-row small{margin:4px 0 0;font-size:11px}
+
+/* Mobile-first workspace setup: focused categories, guided choices and clear limits. */
+.settings-jump{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:20px}
+.settings-jump button{min-width:0;min-height:46px;padding:9px 6px;font-size:13px;line-height:1.25}
+.settings-jump button[aria-pressed=true]{background:#1d312d;border-color:var(--primary);color:var(--primary)}
+.workspace-config-group{border-top:1px solid var(--line);padding:18px 0 4px;margin-top:14px}
+.fields .workspace-config-group h3{border:0;padding:0;margin:0 0 7px;font-size:16px;color:var(--text)}
+.workspace-config-group>p,.workspace-advanced>p{font-size:13px;margin:0 0 14px}
+.machine-presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0 16px}
+button.machine-preset{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:4px;min-width:0;padding:12px 10px;background:var(--bg);border:1px solid var(--line);height:100%}
+button.machine-preset.selected{border-color:var(--primary);background:#1b312d;box-shadow:inset 0 0 0 1px var(--primary)}
+.machine-preset strong{font-size:14px;line-height:1.3}
+.machine-preset-spec{color:var(--muted);font-size:12px;line-height:1.35}
+.machine-preset small{font-size:11px;line-height:1.35;margin:0;font-weight:400}
+.machine-preset-price{font-size:14px;color:var(--primary);font-variant-numeric:tabular-nums;margin-top:auto;padding-top:5px}
+.selected-machine{margin:0 0 6px;font-size:13px;line-height:1.4;color:var(--muted)}
+.workspace-advanced{border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0 18px;background:var(--bg)}
+.workspace-advanced>summary{min-height:28px;font-size:15px;margin-bottom:0}
+.workspace-advanced[open]>summary{margin-bottom:12px}
+.workspace-advanced label:last-child{margin-bottom:0}
+.fields .field-help,.fields .field-locked{font-size:12px;line-height:1.45;margin:6px 0 0}
+.fields .field-locked{color:var(--primary)}
+.workspace-config-group label{font-size:14px;color:var(--text)}
+.storage-estimate{background:#101c29;border:1px solid #2b4252;padding:11px;border-radius:10px;font-size:13px!important;color:var(--text)}
+.workspace-lock-note,.workspace-form-error{padding:10px 12px;border-radius:9px;font-size:13px;background:#312d24;color:#f2d7a0}
+.workspace-form-error{background:#392426;color:var(--danger)}
+.workspace-save{width:100%}
+.instance-compare .fields label,.instance-compare>label{margin-top:12px;margin-bottom:4px}
+.feature-help,#budget-tag-help{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0 16px;font-size:13px;color:var(--muted)}
+.feature-help p,#budget-tag-help p{margin:10px 0 0}
+.setup-review-group{border-top:1px solid var(--line);padding:16px 0}
+.setup-review-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+#setup-review .setup-review-heading h3{margin:0}
+#setup-review .setup-review-heading button,#setup-review .setup-review-group>button{width:auto;margin:0;min-height:44px;padding:9px 12px;font-size:13px}
+#setup-review .setup-review-group>button{margin-top:10px}
+#setup-review .setup-help{font-size:12px;margin:8px 0 0}
+.setup-install-area{border-top:1px solid var(--line);padding-top:4px}
+.configuration-review .setup-summary-row{align-items:start}
+@media(max-width:390px){.settings-jump{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-preset strong{font-size:13px}.machine-preset small{font-size:11px}.workspace-advanced{padding:11px}}

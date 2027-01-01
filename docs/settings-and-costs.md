@@ -4,7 +4,43 @@ The controller is independent of the EC2 instance. Its Settings screen provides
 a single place to review optional features, connection addresses, compute and
 storage, runtime and idle limits, budget alerts, backup policy, provider model
 configuration, API limits, log retention, and the installed resource/version IDs.
-Secrets are never included in the connection directory.
+Secrets are never included in the connection directory. Each settings category
+is displayed separately so the controls needed for a task remain together.
+
+## First-time workspace setup
+
+From **Continue setup**, review Machine & storage, Runtime & costs, and
+Developer tools. The saved defaults work without further customization.
+You can choose **Edit** to select a machine, then review and approve the
+configuration without starting EC2.
+
+- **Machine:** Light (t3a.medium, 4 GiB), Balanced (t3a.large, 8 GiB),
+  General purpose (m7i-flex.large, the existing 8 GiB default), or Heavy
+  workloads (t3a.xlarge, 16 GiB). These buttons change only the proposed
+  instance type. Open **All instance types & price comparison** for other
+  sizes and the full list of prices.
+- **Storage:** Workspace disk stores repositories and developer data. The
+  AWS stack has already provisioned 40 GiB even before EC2 is created; it
+  can increase but cannot shrink. System disk stores Ubuntu and packages
+  (24 GiB is the default); system disk size is fixed once EC2 is installed.
+  Storage remains billable when compute is stopped.
+- **Automatic shutdown:** The defaults are 2 hours per session and 60 hours
+  in a month. These are hard runtime allowances and fixed after installation.
+  Inactivity stop is optional and requires reliable Hub/Docker checks. Budget
+  alerts are a separate notification policy, not hard limits on spending.
+- **Backups:** Automatic snapshots are off by default. Set an interval of
+  24–168 hours to opt in while stopped; the recorded snapshot limit pauses
+  automatic backups rather than deleting snapshots. Manual backups remain
+  available in Maintenance.
+- **Advanced settings:** Health-check interval, completion emails, manual
+  pricing overrides and read-only installation internals. Normally leave
+  these alone.
+
+The form checks the minimum already-allocated disk size, whole-number
+ranges, shutdown relationships and minimum nonzero intervals before
+requesting approval. The backend still independently validates and
+enforces configuration. Saved settings, budgets, and features are not
+silently changed by selecting a machine preset.
 
 ## Feature switches
 
@@ -60,9 +96,9 @@ policy. If Tailscale is not enrolled, pairing will apply the saved policy.
 
 ## Choosing an EC2 instance
 
-Open **Settings → Workspace configuration → Instance type**, including during
-initial setup. The selector lists supported sizes with RAM and USD hourly
-Linux on-demand estimates; **Compare all instance prices** explains the vCPU
+Open **Settings → Workspace → Choose your machine**, including during
+initial setup. The presets list RAM and USD hourly Linux on-demand estimates;
+**All instance types & price comparison** explains the vCPU
 and memory differences. Selecting a size previews the compute-only cost of
 the configured session and monthly runtime allowance without changing or
 starting the instance. The same estimate is shown in the setup review.

@@ -36,12 +36,13 @@ remove and re-add an existing shortcut if iOS retains the old icon.
 
 ## Workspace
 
-On Overview, select **Continue setup**. Review the saved compute, storage,
-runtime limits, budget alert scope and optional features. The compute price
-preview and instance comparison show the estimated hourly and runtime costs.
-Edit workspace settings,
-budget alerts or features if needed, review and approve any changes, and return to Workspace
-setup. See [Settings and cost-conscious operation](settings-and-costs.md).
+On Overview, select **Continue setup**. Review **Machine & storage**,
+**Runtime & costs**, and **Developer tools**. The saved defaults are ready to use.
+Edit the machine settings to choose a preset or compare exact sizes and their
+estimated compute prices. Review the already-provisioned workspace disk and
+choose the hard runtime allowances before installing. Leave advanced settings
+alone unless needed. Review and approve any changes, then return to Workspace
+setup. No preset starts the EC2 instance. See [Settings and cost-conscious operation](settings-and-costs.md).
 Select **Review installation**, then **Approve plan** to create and start EC2.
 Installation progress and emergency stop are available during setup, and the
 scheduled runner continues if you close the controller. Bootstrap normally
