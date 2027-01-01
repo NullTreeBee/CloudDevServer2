@@ -82,3 +82,27 @@ class WorkspaceConfig:
 
     def to_dict(self):
         return asdict(self)
+
+
+# New-install recommendations, separate from compatibility defaults used when
+# validating older partial configuration documents. Preserve provisioned disks,
+# region, and any authorization already selected by the operator.
+def recommended_config(current):
+    return WorkspaceConfig.from_dict({
+        **current,
+        "instance_type": "t3a.large",
+        "root_gb": max(24, current.get("root_gb",24)),
+        "workspace_gb": current["workspace_gb"],
+        "max_session_hours": 2,
+        "monthly_runtime_hours": 60,
+        "budget_scope": "workspace",
+        "monthly_budget_usd": 25,
+        "ergo_monthly_budget_usd": 8,
+        "idle_minutes": 30,
+        "backup_interval_hours": 0,
+        "backup_limit": 7,
+        "diagnostic_interval_minutes": 5,
+        "notify_agent_completion": False,
+        "hourly_compute_cents": 0,
+        "gp3_monthly_mills_per_gib": 0,
+    }).to_dict()

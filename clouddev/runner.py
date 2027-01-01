@@ -793,6 +793,28 @@ def step(state, workspace, now):
         elif power in {"pending", "running"}:
             workspace.ec2.stop_instances(InstanceIds=[iid])
             job["step"] = "stopping"
+    elif action == "configure-recommended":
+        from clouddev.state import recommended_setup
+        from clouddev.budgeting import settings as budget_settings
+        if iid or out.get("instance_id") or power!="absent":
+            fail("Recommended settings are only available before installation")
+        elif job["proposed"]!=recommended_setup(out):
+            fail("Recommended setup no longer matches the approved plan")
+        else:
+            proposal=job["proposed"]
+            # No resource creation, resizing, billing action, or provider change.
+            # Installation approval handles the actual budget reconciliation.
+            if budget_settings(proposal["config"])!=budget_settings(config):
+                out.pop("budget_sync",None)
+            out["config"]=proposal["config"]
+            out["features"]=proposal["features"]
+            if not out.get("ai",{}).get("providers"):
+                from clouddev.providers import initial
+                out["ai"]={**out.get("ai",initial()),"concurrency":proposal["ai_concurrency"]}
+            for key in ("compute_price_checked_at","compute_price_identity","compute_price_usd","storage_price_usd","compute_alternatives","sizing_samples","diagnostic_attempt_at","idle_since"):
+                out.pop(key,None)
+            out["config_revision"]+=1
+            done("Recommended settings saved; review and install when ready")
     elif action == "configure-budget":
         from clouddev.budgeting import validate
         out["config"]={**config,**validate(job["proposed"])}

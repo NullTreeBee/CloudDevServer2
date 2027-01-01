@@ -8,6 +8,9 @@ DEFAULT = {
     "managed_ai": True, "cost_insights": True, "usage_display": True,
     "max_parallel_agents": 8, "docker": True, "sizing_advice": True,
 }
+# Keep DEFAULT as the legacy fallback for older feature policies. New
+# installations and the explicit recommended profile use a separate policy.
+RECOMMENDED = {**DEFAULT, "previews": False, "max_parallel_agents": 1}
 POLICY = Path("/etc/clouddev2/features.json")
 
 

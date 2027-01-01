@@ -93,12 +93,13 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-recommended":"Recommended setup","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function hasPendingOperation(){return !!state?.update_queue?.length||!!state?.jobs?.some(j=>!terminal.has(j.status));}
 const setupJobNames={
   install:["Install workspace","Install workspace"],
   configure:["Workspace settings","Save settings"],
+  "configure-recommended":["Recommended setup","Save recommended settings"],
   "configure-budget":["Budget alerts","Save budget alerts"],
   "configure-features":["Developer tools","Save tool settings"],
   start:["Start workspace","Start workspace"],
@@ -138,6 +139,20 @@ function renderJob(job,controls,context=""){
       box.append(element("div","Current:\n"+JSON.stringify(job.plan.current,null,2)+"\n\nProposed:\n"+JSON.stringify(job.plan.proposed.config||job.plan.proposed.settings||job.plan.proposed,null,2),"changes"));
       if(job.action==="configure-providers")box.append(element("p","OpenCode may restart. The provider key is not included in the plan."));
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
+    }else if(job.action==="configure-recommended"){
+      const current=job.plan.current,next=job.plan.proposed,list=element("div","","configuration-review");
+      const labels=[...fields.map(([,key,label])=>[key,label]),["budget_scope","Budget scope"],["monthly_budget_usd","Total monthly alert (USD)"],["ergo_monthly_budget_usd","Bedrock monthly alert (USD)"]];
+      const appendChange=(label,before,after)=>{
+        if(before===after)return;
+        const display=value=>typeof value==="boolean"?(value?"On":"Off"):value??"Not set";
+        const row=element("div","","setup-summary-row");row.append(element("span",label),element("strong",display(before)+" → "+display(after)));list.append(row);
+      };
+      for(const [key,label] of labels)appendChange(label,current.config[key],next.config[key]);
+      for(const [key,label] of features)appendChange(label,current.features[key],next.features[key]);
+      appendChange("Maximum simultaneous browser agents",current.features.max_parallel_agents,next.features.max_parallel_agents);
+      appendChange("Simultaneous managed AI requests",current.ai_concurrency,next.ai_concurrency);
+      if(list.children.length)box.append(list);else box.append(element("p","Your setup already matches the recommended profile."));
+      box.append(element("p","Saves preferences without starting EC2 or resizing your disk. Budget alerts are not spending caps. No provider credentials are changed. Review the saved setup before installing."));
     }else if(job.action==="configure"){
       const changed=fields.filter(([,key])=>job.plan.proposed?.[key]!==undefined&&job.plan.proposed[key]!==job.plan.current[key]);
       if(changed.length){
@@ -206,7 +221,7 @@ const instanceSpecs={
   "t3.medium":[2,4,"Light development",0.0472],
   "t3a.large":[2,8,"Value choice for editors and agents",0.0850],
   "t3.large":[2,8,"Editors and agents",0.0944],
-  "m7i-flex.large":[2,8,"Default · newer general-purpose CPU",0.1107],
+  "m7i-flex.large":[2,8,"Newer general-purpose CPU",0.1107],
   "t3a.xlarge":[4,16,"Larger builds and multitasking",0.1699],
   "t3.xlarge":[4,16,"Larger builds and multitasking",0.1888],
   "t3a.2xlarge":[8,32,"Heavy parallel workloads",0.3398],
@@ -248,7 +263,7 @@ function selectedInstanceConfig(form){
 const machinePresets=[
   ["t3a.medium","Light","Small projects, occasional editing"],
   ["t3a.large","Balanced","Editors and AI tools · recommended"],
-  ["m7i-flex.large","General purpose","Newer CPU · original default"],
+  ["m7i-flex.large","General purpose","Newer CPU · higher hourly rate"],
   ["t3a.xlarge","Heavy workloads","Bigger builds and more containers"]
 ];
 let instanceOptionsKey=null,instancePreviewKey=null,presetCards=[];
@@ -823,7 +838,7 @@ function setupStage(live,power){
 function setupLiveJob(live,stage){
   if(!live||stage==="complete")return null;
   if(live.action==="install")return live;
-  if(!state.instance_id&&["configure","configure-features","configure-budget"].includes(live.action))return live;
+  if(!state.instance_id&&["configure","configure-features","configure-budget","configure-recommended"].includes(live.action))return live;
   if(state.instance_id&&["start","pair-tailscale","configure-providers"].includes(live.action))return live;
   return null;
 }
@@ -850,7 +865,7 @@ function renderSetup(live,power){
   $("setup-operation").hidden=!setupLive;
   $("setup-job").replaceChildren(...(setupLive?[renderJob(setupLive,true,"setup")]:[]));
   $("setup-blocked").hidden=!live||!!setupLive||stage==="complete";
-  const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features","configure-budget"].includes(j.action));
+  const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features","configure-budget","configure-recommended"].includes(j.action));
   $("setup-error").hidden=!!setupLive||!(error?.status==="failed"&&["review","failed"].includes(stage));
   $("setup-error-text").textContent=error?.error||"Check Activity for the operation result.";
   const cfg=state.config,flags=featureEffective(),rate=effectiveInstanceRate(cfg);
@@ -881,6 +896,11 @@ function renderSetup(live,power){
   }
   $("setup-features-summary").textContent=features.filter(([key])=>flags[key]).map(([,label])=>label).join(", ")||"No optional features enabled";
   $("setup-install").disabled=locked;
+  const recommended=state.recommended_setup;
+  const differs=!!recommended&&(Object.entries(recommended.config).some(([key,value])=>cfg[key]!==value)||Object.entries(recommended.features).some(([key,value])=>featureValues()[key]!==value)||recommended.ai_concurrency!==state.ai?.concurrency);
+  $("setup-recommendation").hidden=!differs||stage!=="review"||!!setupLive;
+  $("setup-recommended").disabled=locked;
+  $("setup-recommended").onclick=()=>submitJob("configure-recommended");
   for(const b of document.querySelectorAll("#setup-review [data-settings]"))b.disabled=locked;
   for(const b of document.querySelectorAll("[data-setup-return]"))b.hidden=!!state.instance_id;
   const next=$("setup-followup-next");
@@ -1128,7 +1148,7 @@ async function mutate(path,data){
       if($("maintenance").hidden!==false)showPage("maintenance");
       renderReleaseCatalog();if(job)$("update-"+updateComponent(job))?.scrollIntoView?.({block:"nearest"});
     }else if(["jobs","providers"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
-      showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget"].includes(data.action))?"setup":"overview");
+      showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget","configure-recommended"].includes(data.action))?"setup":"overview");
     }
   }catch(e){
     if(maintenance){if($("maintenance").hidden!==false)showPage("maintenance");maintenanceFeedback(e.message,e.message.includes("Fresh sign-in"),true,true);}

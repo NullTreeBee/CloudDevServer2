@@ -49,7 +49,7 @@ def body_object(event):
 
 def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None, runtime=None):
     from clouddev.config import WorkspaceConfig
-    from clouddev.state import new_request, approve, cancel, request_stop, find_job, update_queue_supported, validate_queue_request, queue_releases, queue_results
+    from clouddev.state import new_request, approve, cancel, request_stop, find_job, update_queue_supported, validate_queue_request, queue_releases, queue_results, recommended_setup, recommended_setup_supported
     from clouddev.store import Conflict
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = event.get("rawPath")
@@ -61,7 +61,8 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if method == "GET" and path == "/api/status":
             if runtime:
                 state={**state,"release_runtime":{**state.get("release_runtime",{}),"api":runtime}}
-            return error_response(200, {**state,"update_queue_supported":update_queue_supported(state)})
+            return error_response(200, {**state,"update_queue_supported":update_queue_supported(state),
+                "recommended_setup":recommended_setup(state) if not state.get("instance_id") and state.get("power","absent")=="absent" and recommended_setup_supported(state) else None})
         if method=="GET" and path=="/api/catalog":
             if releases is None:return error_response(503,{"error":"Release catalogue unavailable"})
             return error_response(200,{"entries":releases.catalog()})
@@ -101,6 +102,9 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             elif data.get("action") == "configure-infrastructure":
                 if set(data)!={"id","action","config"}:raise ValueError("Invalid infrastructure settings request")
                 proposed={"settings":proposed}
+            elif data.get("action") == "configure-recommended":
+                if set(data)!={"id","action"}:raise ValueError("Invalid recommended setup request")
+                proposed=None
             elif data.get("action") == "configure-budget":
                 if set(data)!={"id","action","config"}:raise ValueError("Invalid budget settings request")
             elif data.get("action") == "configure-features":

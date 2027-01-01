@@ -124,3 +124,5 @@ button.machine-preset.selected{border-color:var(--primary);background:#1b312d;bo
 .workspace-shared-draft{font-size:12px;margin:12px 0 8px;color:var(--muted)}
 
 .update-all{width:100%;margin:0 0 8px}.update-queue-help{font-size:12px;margin:0 0 12px}
+
+.setup-recommendation{padding:12px;margin:12px 0 18px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}.setup-recommendation p{font-size:13px;margin:0}

@@ -39,7 +39,15 @@ remove and re-add an existing shortcut if iOS retains the old icon.
 On Overview, select **Continue setup**. Review **Machine & storage**,
 **Runtime & backups**, **Tools & features**, and **Costs**. These match the
 Settings categories; each Edit button opens just the corresponding controls.
-The saved defaults are ready to use.
+The new-install defaults are ready to use: balanced t3a.large (8 GiB RAM),
+24 GiB system disk, the provisioned workspace disk (normally 40 GiB), two-hour
+sessions, 60 hours per month, and idle stop after 30 minutes when inactivity
+can be confirmed. Budgets are workspace-only alerts ($25 total, $8 Bedrock);
+snapshots are manual by default. Codex and other development tools are enabled,
+private previews are off, and no AI model is automatically selected.
+If updating an existing controller before installing compute, select
+**Use recommended settings**, review the proposed changes, and confirm
+**Save recommended settings**. This does not start EC2 or resize storage.
 Edit the machine settings to choose a preset or compare exact sizes and their
 estimated compute prices. Review the already-provisioned workspace disk and
 choose the hard runtime allowances before installing. Leave advanced settings

@@ -236,6 +236,21 @@ assert.ok(!walk($("setup-cost-summary")).some(n=>n.textContent.includes("2h per 
 assert.ok(walk($("setup-cost-summary")).some(n=>n.textContent==="Total budget alert"));
 assert.ok(!walk($("setup-runtime-summary")).some(n=>n.textContent==="Total budget alert"));
 $("setup-next").onclick();assert.equal(pages.at(-1),"setup");
+state.recommended_setup={config:{...state.config,instance_type:"t3a.large",idle_minutes:30},features:{...state.features,max_parallel_agents:1,previews:false},ai_concurrency:1};
+setup();
+assert.equal($("setup-recommendation").hidden,false);
+$("setup-recommended").onclick();
+assert.equal(submitted.at(-1).action,"configure-recommended");
+state.jobs=[{id:"profile-job",action:"configure-recommended",status:"awaiting-approval",step:"accepted",plan_digest:"profile-digest",plan:{current:{config:state.config,features:state.features,ai_concurrency:2},proposed:state.recommended_setup}}];
+setup();
+assert.equal($("setup-recommendation").hidden,true);
+assert.ok(walk($("setup-job")).some(n=>n.textContent.includes("t3a.medium → t3a.large")));
+const saveProfile=walk($("setup-job")).find(n=>n.tagName==="button"&&n.textContent==="Save recommended settings");
+assert.ok(saveProfile);saveProfile.onclick();
+assert.equal(requests.at(-1).data.digest,"profile-digest");
+state.jobs=[];delete state.recommended_setup;setup();
+assert.equal($("setup-recommendation").hidden,true);
+
 const job={id:"job-1",action:"install",status:"awaiting-approval",step:"accepted",plan_digest:"digest",plan:{current:state.config,proposed:null}};
 state.jobs=[job];setup();
 assert.equal($("setup-review").hidden,true);

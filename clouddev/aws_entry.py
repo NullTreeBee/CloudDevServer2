@@ -7,11 +7,14 @@ import logging
 
 
 def default_state(env):
-    from clouddev.config import WorkspaceConfig
+    from clouddev.config import WorkspaceConfig, recommended_config
+    from clouddev.features import RECOMMENDED
     from clouddev.state import initial_state
     config = WorkspaceConfig(region=env["AWS_REGION"], bedrock_region=env["AWS_REGION"],
                              enable_ergo=False, workspace_gb=int(env.get("INITIAL_DISK_GB", "40")))
-    state = initial_state(config.to_dict())
+    state = initial_state(recommended_config(config.to_dict()))
+    state["features"] = dict(RECOMMENDED)
+    state["ai"]["concurrency"] = 1
     state["volume_id"] = env.get("VOLUME")
     return state
 
@@ -85,7 +88,7 @@ def runner_handler(event, context):
     try:
         updated = step(state, workspace, datetime.now(timezone.utc))
         identity=runtime_release(env)
-        if identity:identity["update_queue_protocol"]=1
+        if identity:identity.update(update_queue_protocol=1,setup_profile_protocol=1)
         previous=updated.get("release_runtime",{}).get("runner",{})
         if identity and any(previous.get(k)!=v for k,v in identity.items()):
             updated.setdefault("release_runtime",{})["runner"]={**identity,"observed_at":datetime.now(timezone.utc).isoformat()}

@@ -12,12 +12,18 @@ is displayed separately so the controls needed for a task remain together.
 From **Continue setup**, review **Machine & storage**, **Runtime & backups**,
 **Tools & features**, and **Costs**. The same four labels appear in Settings,
 and each Edit button opens only the relevant controls. The saved defaults work
-without further customization. Machine and runtime settings share a draft;
+without further customization. New installations start with the recommended
+profile; before installing an existing setup, select **Use recommended settings**
+and approve the review to apply the same profile. It preserves the installed
+region, provisioned disk size and connected AI provider configuration. Saving
+the profile does not start EC2 or resize a disk. Budget preferences may be
+reconciled if budget alerts were already authorized.
+Machine and runtime settings share a draft;
 changes in both categories are included in the configuration review. Review
 and approve changes without starting EC2.
 
 - **Machine:** Light (t3a.medium, 4 GiB), Balanced (t3a.large, 8 GiB),
-  General purpose (m7i-flex.large, the existing 8 GiB default), or Heavy
+  General purpose (m7i-flex.large, 8 GiB), or Heavy
   workloads (t3a.xlarge, 16 GiB). These buttons change only the proposed
   instance type. Open **All instance types & price comparison** for other
   sizes and the full list of prices.
@@ -28,7 +34,7 @@ and approve changes without starting EC2.
   Storage remains billable when compute is stopped.
 - **Automatic shutdown:** The defaults are 2 hours per session and 60 hours
   in a month. These are hard runtime allowances and fixed after installation.
-  Inactivity stop is optional and requires reliable Hub/Docker checks. Budget
+  The recommended 30-minute inactivity stop requires reliable Hub/Docker checks; set it to zero to disable it. Budget
   alerts are a separate notification policy, not hard limits on spending.
 - **Backups:** Automatic snapshots are off by default. Set an interval of
   24–168 hours to opt in while stopped; the recorded snapshot limit pauses
@@ -47,13 +53,16 @@ silently changed by selecting a machine preset.
 ## Feature switches
 
 An existing installation without saved switches keeps its previous behavior:
-all optional features are initially enabled. Change individual switches, or use
+all optional features are initially enabled. New installations enable developer
+tools (including Codex, GitHub, OpenCode, VS Code and Docker), but disable private
+previews until needed, limit browser agents and managed AI requests to one at a
+time, and leave the AI model unselected until explicitly configured.
+Change individual switches, or use
 **Lean workspace** to fill the form with OpenCode, Files, managed AI, and the
 Hub's session/idle tools enabled while disabling VS Code, Projects, managed
 Codex, previews, GitHub sign-in, rootless Docker and sizing advice. Lean mode also sets the managed agent limit
 to one. The preset does not resize the EC2 instance or start an operation; you
-review the changes and approve them separately. **All features** restores the
-default selections.
+review the changes and approve them separately. **All features** enables every feature and restores the eight-agent limit.
 
 | Setting | Effect |
 | --- | --- |
@@ -105,9 +114,10 @@ and memory differences. Selecting a size previews the compute-only cost of
 the configured session and monthly runtime allowance without changing or
 starting the instance. The same estimate is shown in the setup review.
 
-The default, **m7i-flex.large**, has 2 vCPUs and 8 GiB RAM. It is not the most
-expensive option. For light work, t3a.medium (2 vCPUs, 4 GiB) is generally
-cheaper; t3a.large preserves 8 GiB of memory at a lower typical rate.
+The recommended default, **t3a.large**, has 2 vCPUs and 8 GiB RAM. It is a
+balanced choice for editors and AI coding tools. For light work, t3a.medium
+(2 vCPUs, 4 GiB) is generally cheaper; m7i-flex.large remains an alternative
+for sustained builds.
 Both T3 families use CPU credits: sustained builds can slow down in standard
 credit mode, so use recent workload measurements when resizing.
 
