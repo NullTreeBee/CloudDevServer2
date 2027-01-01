@@ -187,12 +187,15 @@ The installer pins the repository name and numeric ID.
 **Publish an update from your phone:**
 
 1. Enable release immutability in the repository's GitHub settings (once).
-2. Run **Prepare release** on main in GitHub Actions with a new version (e.g.
-   `2.1.0`). It tests the source, builds the installer and packages and creates
-   a draft using GitHub's built-in Actions token. No AWS or personal credentials
-   are required. Review and publish it with immutability enabled.
-3. If preparation fails after tag creation, inspect the draft and tag before
-   retrying; never overwrite a published immutable version.
+2. Run **Publish release** on main in GitHub Actions with a new version (e.g.
+   `2.1.0`). It tests the source, builds the installer and packages, uploads all
+   assets to a draft and publishes automatically using GitHub's built-in token.
+   No separate publish click, AWS credentials or personal token are required.
+   Run it only after reviewing the source on main. A failed validation prevents
+   publication; a failed upload leaves a draft. If failure occurs after tag
+   creation, inspect the draft and tag before retrying; never overwrite a
+   published immutable version. The workflow checks immutability after
+   publication; if disabled, the controller will refuse the mutable release.
 
 Alternatively, a publisher can prepare assets locally:
 

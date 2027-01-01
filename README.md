@@ -102,11 +102,12 @@ provider logins bypass the gateway. A compatible model must be selected, and
 external provider billing is separate. The Hub is a separate private browser client, not native ChatGPT-app remote control. The browser file manager covers common
 workspace operations, not full SFTP feature parity. Codex sign-in/session files live on the encrypted workspace disk and may be included in its encrypted snapshots. A scheduled stop powers off running tasks; it cannot extend a hard runtime limit.
 Updates trust the pinned repository and GitHub immutable release metadata.
-Run the **Prepare release** workflow to create a draft for review and publication;
+Run the **Publish release** workflow with a new version to test, build and
+publish automatically (release immutability must already be enabled);
 no signing secrets or AWS credentials are needed. GitHub SHA-256 asset
 digests and approved content-addressed cache entries are verified before
 activation. This is not independent publisher-signature verification: protect
-repository write access and review releases before publishing.
+repository write access and review source changes before starting a release.
 
 The new installation uses a distinct V2 resource namespace. Do not reuse V1's
 identity, role, state, tag or disk. No deployment workflows run automatically.

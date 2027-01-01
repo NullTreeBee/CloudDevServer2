@@ -1,13 +1,16 @@
-name: Prepare release
+name: Publish release
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Semantic version (x.y.z)
+        description: Version to test, build and publish (x.y.z)
         required: true
         type: string
 permissions:
   contents: write
+concurrency:
+  group: clouddevserver2-release
+  cancel-in-progress: false
 jobs:
   release:
     if: github.ref == 'refs/heads/main'
@@ -30,7 +33,7 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           python3 tools/publish-release.py --version "$VERSION" --repository "$REPOSITORY" --repository-id "$REPOSITORY_ID" --output dist/github-release
-      - name: Create reviewable draft GitHub Release
+      - name: Upload and publish immutable GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -38,4 +41,10 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null
-          gh release create "v$VERSION" --verify-tag --draft --title "CloudDevServer2 $VERSION" --notes "Review artifacts and publish with release immutability enabled." dist/github-release/*.json
+          gh release create "v$VERSION" --verify-tag --draft --title "CloudDevServer2 $VERSION" --notes "Built and validated by the release workflow." dist/github-release/*.json
+          # Publishing only after every asset upload succeeds preserves immutability.
+          gh release edit "v$VERSION" --draft=false
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --jq .immutable)" != "true" ]]; then
+            echo "::error::Release published without immutability. Enable it in GitHub settings before publishing a new version."
+            exit 1
+          fi

@@ -42,7 +42,8 @@ rollback. This deliberately does not grant new IAM privileges or general
 CloudFormation execution. Tool updates use a fixed SSM document that rechecks
 the approved package digest and the pinned upstream archive digest; candidates run as
 dev and service links are rolled back on failed health where possible.
-GitHub Actions builds a draft release with its built-in token. A scoped
+GitHub Actions tests and builds a draft release, uploads all assets, then
+publishes it automatically with its built-in token. A scoped
 read-only GitHub token is needed only to discover/download private releases,
 and is held in a standard encrypted Parameter Store entry accessible only to
 the authenticated management API and recovery API. The fixed Codex setup
