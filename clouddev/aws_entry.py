@@ -27,10 +27,20 @@ def budget_client(boto3):
         return None
 
 
+def runtime_release(env):
+    # The executing published Lambda version is authoritative; the release
+    # version comes from the build itself, never the latest GitHub catalogue.
+    number=env.get("AWS_LAMBDA_FUNCTION_VERSION")
+    if not number or not number.isdigit():
+        return None
+    return {"lambda_version":number,"version":globals().get("BUILD_RELEASE")}
+
+
 def api_handler(event, context):
     if event=={"clouddev2_health":1}:
         return {"clouddev2_health":1,"component":"api"}
-    if event.get("rawPath","").startswith("/api/recovery/"):
+    recovery=event.get("rawPath","").startswith("/api/recovery/")
+    if recovery:
         event={**event,"rawPath":event["rawPath"].replace("/api/recovery/","/api/",1)}
     import boto3
     from clouddev.store import DynamoStore
@@ -42,7 +52,7 @@ def api_handler(event, context):
     from clouddev.usage import usage
     metrics = lambda state: usage(budget_client(boto3), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc), state, env.get("BUDGET_MANAGED")=="true")
     return route(event, store, default_state(env), env["CLIENT_ID"],
-                 datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics)
+                 datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics, runtime=None if recovery else runtime_release(env))
 
 
 def should_wake_updater(state,now):
@@ -74,6 +84,10 @@ def runner_handler(event, context):
     workspace.releases = from_env(boto3,env)
     try:
         updated = step(state, workspace, datetime.now(timezone.utc))
+        identity=runtime_release(env)
+        previous=updated.get("release_runtime",{}).get("runner",{})
+        if identity and any(previous.get(k)!=v for k,v in identity.items()):
+            updated.setdefault("release_runtime",{})["runner"]={**identity,"observed_at":datetime.now(timezone.utc).isoformat()}
         updated.pop("runner_error", None)
         if updated != state:
             store.write(state, updated)

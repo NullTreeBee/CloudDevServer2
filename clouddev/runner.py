@@ -967,8 +967,12 @@ def step(state, workspace, now):
     elif action in {"update-controller","rollback-controller"}:
         digest = job["proposed"]["digest"]
         current = out.get("controller_release","builtin")
+        version=job["proposed"].get("version")
+        if digest!="builtin" and not version:
+            version=workspace.releases.load(digest)["version"]
         workspace.releases.activate(digest)
         out["controller_release"] = digest
+        out["controller_release_identity"] = {"digest":digest,"version":version}
         if current!=digest:
             out["controller_history"] = ([current]+[x for x in out.get("controller_history",[]) if x not in {current,digest}])[:10]
         done("Controller release activated; reload to use it")

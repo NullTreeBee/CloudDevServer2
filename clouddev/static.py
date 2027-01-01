@@ -8,7 +8,8 @@ def serve(event, context):
     if path == "/config.json":
         content = json.dumps({"clientId": os.environ["CLIENT_ID"],
                               "authOrigin": os.environ["AUTH_ORIGIN"],
-                              "installation": os.environ["INSTALLATION"]})
+                              "installation": os.environ["INSTALLATION"],
+                              "builtinVersion":globals().get("BUILD_RELEASE")})
         mime = "application/json"
     else:
         assets = STATIC_ASSETS

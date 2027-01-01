@@ -228,8 +228,14 @@ workspace's GitHub token, a classic broad PAT, or an AWS access key. The API
 validates repository access before saving but cannot independently determine
 every permission you selected. For a public release repository no token is needed.
 
-Use **Maintenance → Check for updates → Review update → Approve plan**. The
-controller downloads the latest immutable stable release catalogue from the
+Use **Maintenance → Check for updates → Review update → Approve plan**.
+Installed components are listed separately; the current release is not offered
+again. The reviewed plan, progress and any rejection appear in Maintenance.
+Updates require a recent administrator sign-in (within 15 minutes); if prompted,
+sign in again and retry the review. Reload the controller after its update
+completes. API and worker software versions are reported by the executing
+release; older installations may show a Lambda number or a release digest
+when their software version cannot be established. The controller downloads the latest immutable stable release catalogue from the
 installer-pinned repository, checks the tag, GitHub asset SHA-256 and
 catalogue metadata, and stages only the selected component. The worker checks
 the approved digest again before activation; cached packages are retained for

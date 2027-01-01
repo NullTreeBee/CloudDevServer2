@@ -84,7 +84,7 @@ def lambda_fn(name, code, role_name, env, timeout=30, concurrency=None):
     return resource("AWS::Lambda::Function", props)
 
 
-def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=1518455212):
+def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=1518455212,release_version=None):
     from clouddev.releases import GitHubReleaseSource
     GitHubReleaseSource(release_repo,repository_id=release_repo_id)
     r = {}
@@ -315,11 +315,11 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy("logs:PutRetentionPolicy",[sub("arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/clouddev2-${InstallationId}-"+name+":*") for name in ("api","runner","static","recovery","updater")]),
         policy(["apigateway:GET","apigateway:PATCH"],sub("arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/stages/$default"))])
     r["RecoveryRole"]=role("lambda.amazonaws.com",[logs("recovery")]+r["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1:])
-    r["ApiFunction"] = lambda_fn("api", bundle(["budgeting","config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
+    r["ApiFunction"] = lambda_fn("api", bundle(["budgeting","config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler"), {"BUILD_RELEASE":release_version}),
         "ApiRole", {**env, "CLIENT_ID": ref("Client"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
     r["RunnerFunction"] = lambda_fn("runner", bundle(["budgeting","config","providers","infrastructure","features","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
-        {"BOOTSTRAP_FILES": bootstrap}), "RunnerRole", worker_env, timeout=55, concurrency=1)
-    r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets}),
+        {"BOOTSTRAP_FILES": bootstrap,"BUILD_RELEASE":release_version}), "RunnerRole", worker_env, timeout=55, concurrency=1)
+    r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets,"BUILD_RELEASE":release_version}),
         "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases")})
     r["RecoveryFunction"]=lambda_fn("recovery",bundle(["budgeting","config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
         "RecoveryRole",{**env,"CLIENT_ID":ref("Client"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})

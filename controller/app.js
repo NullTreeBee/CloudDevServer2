@@ -3,7 +3,7 @@ let config;
 const tokenKey = "cd2.session", oauthKey = "cd2.oauth", refreshKey = "cd2.refresh";
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
-let token = sessionStorage.getItem(tokenKey), state = null, updating=false, busy=false, usageAt=0;
+let token = sessionStorage.getItem(tokenKey), state = null, refreshInFlight=null, busy=false, usageAt=0;
 let redirecting=false, freshSession=false, initializing=false;
 const redirect = location.origin + (location.pathname.startsWith("/recovery")?"/recovery":"/");
 function authScreen(title,message="",retry=null,buttonLabel="Try again"){
@@ -96,7 +96,7 @@ function element(tag,text,klass){const n=document.createElement(tag);n.textConte
 const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
-  const box=element("div","","job");box.append(element("h3",actions[job.action]||job.action),element("p",job.status+" · "+job.step));
+  const box=element("div","","job"),component=job.proposed?.component;box.append(element("h3",(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",job.status+" · "+job.step));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
     const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+(job.plan.current[k]??"—")+" → "+v).join("\n"):"";
@@ -118,10 +118,10 @@ function renderJob(job,controls){
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
     const row=element("div","","actions"), approve=element("button","Approve plan","primary"),cancel=element("button","Cancel");
-    approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
+    approve.disabled=busy;cancel.disabled=busy;approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
     cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(approve,cancel);box.append(row);
   } else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)))){
-    const cancel=element("button","Cancel");cancel.onclick=()=>mutate("cancel",{id:job.id});box.append(cancel);
+    const cancel=element("button","Cancel");cancel.disabled=busy;cancel.onclick=()=>mutate("cancel",{id:job.id});box.append(cancel);
   }
   return box;
 }
@@ -255,6 +255,84 @@ function renderBudget(){
   const actual=verifiedBudgetUsage()?.costs?.total?.actual;
   $("actual-spend").textContent=saved.budget_scope==="off"?budgetStatus():actual!=null?"$"+Number(actual).toFixed(2)+(saved.budget_scope==="workspace"?" attributed · incomplete possible":" account reported")+" · not a cap":budgetStatus();
 }
+// Release digests identify controller packages; Lambda version numbers are
+// deployment identities, not software versions. Prefer observed runtime builds,
+// and recover releases installed by older workers from completed job history.
+let catalogEntries=null,catalogLoading=false,pendingUpdateJob=null;
+const releaseLabels={controller:"Controller",api:"Management API",runner:"Lifecycle worker",opencode:"OpenCode","code-server":"VS Code",codex:"Codex",infrastructure:"Infrastructure settings"};
+const updateActions=new Set(["update-controller","rollback-controller","update-backend","rollback-backend","update-tool","update-infrastructure","rollback-infrastructure","configure-infrastructure"]);
+function installedRelease(component){
+  const jobs=state?.jobs||[];
+  if(component==="controller"){
+    const digest=state?.controller_release||"builtin";
+    const known=(catalogEntries||[]).find(x=>x.component===component&&x.digest===digest)
+      ||jobs.find(j=>j.status==="succeeded"&&j.action==="update-controller"&&j.proposed?.digest===digest)?.proposed;
+    const record=state?.controller_release_identity;
+    return {digest,version:known?.version||(record?.digest===digest?record.version:null)||(digest==="builtin"?config?.builtinVersion:null)};
+  }
+  if(component==="api"||component==="runner"){
+    let observed=state?.release_runtime?.[component];
+    const recorded=state?.backend_versions?.[component];
+    // A rollback to an older runner may no longer report its own build.
+    const completed=jobs.find(j=>j.status==="succeeded"&&["update-backend","rollback-backend"].includes(j.action)&&j.proposed?.component===component&&j.target_version===recorded);
+    if(component==="runner"&&observed&&recorded&&observed.lambda_version!==recorded&&completed&&Date.parse(completed.completed)>Date.parse(observed.observed_at))observed=null;
+    const lambdaVersion=observed?.lambda_version||recorded;
+    const known=lambdaVersion&&jobs.find(j=>j.status==="succeeded"&&j.action==="update-backend"&&j.proposed?.component===component&&j.target_version===lambdaVersion)?.proposed;
+    return {digest:known?.digest,version:observed?.version||known?.version,lambdaVersion};
+  }
+  return {};
+}
+function installedLabel(component){
+  const value=installedRelease(component);
+  if(value.version)return value.version;
+  if(value.digest&&value.digest!=="builtin")return "Release "+value.digest.slice(0,12);
+  if(value.lambdaVersion)return "Lambda version "+value.lambdaVersion+" (software version not reported)";
+  return "Built-in (software version not reported)";
+}
+function alreadyInstalled(item){
+  const actual=installedRelease(item.component);
+  if(actual.digest&&actual.digest!=="builtin")return actual.digest===item.digest;
+  // A runtime version is embedded by the immutable release build, not inferred
+  // from the latest published version or a Lambda's numeric version.
+  return !!actual.version&&actual.version===item.version;
+}
+function renderInstalledReleases(){
+  $("controller-version").textContent="Controller: "+installedLabel("controller");
+  $("backend-versions").textContent="Management API: "+installedLabel("api")+" · Lifecycle worker: "+installedLabel("runner");
+}
+function maintenanceFeedback(message,reauth=false,scroll=false){
+  const box=$("update-feedback");box.hidden=!message;box.textContent=message||"";
+  if(reauth){const sign=element("button","Sign in again","primary");sign.onclick=logout;box.append(sign);}
+  if(scroll&&message)box.scrollIntoView?.({block:"center"});
+}
+function renderReleaseCatalog(){
+  if(!state)return;
+  renderInstalledReleases();
+  const latest=state.jobs.find(j=>updateActions.has(j.action));
+  if(pendingUpdateJob&&state.jobs.some(j=>j.id===pendingUpdateJob.id))pendingUpdateJob=null;
+  const job=pendingUpdateJob||latest;
+  const review=$("update-operation");
+  review.hidden=!job;
+  review.replaceChildren(...(job?[renderJob(job,true)]:[]));
+  if(job?.status==="succeeded"&&["update-controller","rollback-controller"].includes(job.action)){const reload=element("button","Reload controller");reload.onclick=()=>location.reload();review.append(reload);}
+  const activeOperation=!!state.stop_requested||state.jobs.some(j=>!terminal.has(j.status))||!!pendingUpdateJob;
+  const locked=busy||catalogLoading||activeOperation;
+  $("check-updates").disabled=catalogLoading||busy;
+  if(catalogEntries===null)return;
+  const available=catalogEntries.filter(x=>!alreadyInstalled(x));
+  const installed=catalogEntries.length-available.length;
+  $("catalog-status").textContent=available.length?available.length+" available update"+(available.length===1?"":"s")+(installed?" · "+installed+" already installed":""):catalogEntries.length?"All listed releases are installed.":"No immutable releases published yet.";
+  if(available.length&&activeOperation)$("catalog-status").textContent+=" · Finish or cancel the active operation before reviewing another update.";
+  const list=$("release-catalog");
+  list.replaceChildren();
+  for(const item of available){
+    const row=element("div","","job");
+    row.append(element("h3",(releaseLabels[item.component]||item.component)+" · "+item.version),element("p",item.summary));
+    const b=element("button","Review update","primary");b.disabled=locked;
+    b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});
+    row.append(b);list.append(row);
+  }
+}
 function renderSettingsDirectory(){
   const rows=connectionRows();
   $("settings-urls").replaceChildren(...rows.map(([name,url,enabled,key])=>{
@@ -276,7 +354,7 @@ function renderSettingsDirectory(){
   }
   form.querySelector("button").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
   form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,Number(v)]));if(data.api_burst<data.api_rate){notice("API burst must be at least the API rate.");return;}submitJob("configure-infrastructure",data);};
-  $("settings-infra").replaceChildren(kv("Installation",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+(state.controller_release||"built-in")+" · API "+(state.backend_versions?.api||"built-in")+" · Runner "+(state.backend_versions?.runner||"built-in")+" · Hub "+(state.hub_version||"not installed")));
+  $("settings-infra").replaceChildren(kv("Installation",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+installedLabel("controller")+" · API "+installedLabel("api")+" · Runner "+installedLabel("runner")+" · Hub "+(state.hub_version||"not installed")));
   const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.config.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
   const retained=state.retained_storage_gb,reported=verifiedBudgetUsage(),scope=savedBudget().budget_scope,actual=reported?.costs?.total?.actual,bedrock=reported?.costs?.bedrock?.actual;
   const retainedKnown=Number.isInteger(retained)&&JSON.stringify(state.retained_storage_ids||[])===JSON.stringify([...(state.retained_volumes||[])].sort());
@@ -377,7 +455,7 @@ function render(){
   }
   renderSetup(live,power);
   const versions=state.backend_versions||{},history=state.backend_history||{};
-  $("backend-versions").textContent="API Lambda: "+(versions.api||"built-in")+" · Worker Lambda: "+(versions.runner||"built-in");
+
   $("rollback-api").disabled=!!live||!history.api?.length;
   $("rollback-runner").disabled=!!live||!history.runner?.length;
   $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled")+" · Codex: "+(state.diagnostics?.codex_version||state.tool_versions?.codex||"not yet reported");
@@ -410,7 +488,7 @@ function render(){
   $("infrastructure-version").textContent="Infrastructure settings: "+(state.infra?.log_retention_days||14)+" days logs · "+(state.infra?.api_rate||10)+" requests/sec API";
   renderAi(live,power);
   $("rollback-controller").disabled=!!live||!state.controller_history?.length;
-  $("controller-version").textContent=state.controller_release==="builtin"||!state.controller_release?"Built-in controller":state.controller_release.slice(0,12);
+  renderReleaseCatalog();
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
 
   document.querySelectorAll("[data-action]").forEach(b=>{
@@ -508,23 +586,27 @@ $("provider-form").onsubmit=e=>{
 };
 $("ai-limits").onsubmit=e=>{e.preventDefault();const next=aiConfig();next.default=$("default-model").value||null;next.concurrency=Number($("ai-concurrency").value);next.rpm=Number($("ai-rpm").value);next.tpm=Number($("ai-tpm").value);sendAi(next);};
 async function checkCatalog(){
-  if(!token)return;
+  if(!token||catalogLoading||busy)return;
+  catalogLoading=true;catalogEntries=null;
+  $("release-catalog").replaceChildren();$("check-updates").disabled=true;
   $("catalog-status").textContent="Checking immutable GitHub Releases…";
+  maintenanceFeedback("");
   try{
-    const result=await api("catalog"),list=$("release-catalog");list.replaceChildren();
-    $("catalog-status").textContent=result.entries.length?"Immutable releases":"No immutable releases published yet.";
-    for(const item of result.entries){
-      const row=element("div","","job");row.append(element("h3",item.component+" · "+item.version),element("p",item.summary));
-      const b=element("button","Review update","primary");b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});row.append(b);list.append(row);
-    }
-  }catch(e){$("catalog-status").textContent="Could not verify release catalogue: "+e.message;}
+    const result=await api("catalog");
+    catalogEntries=result.entries;
+  }catch(e){
+    $("catalog-status").textContent="Could not verify release catalogue.";
+    maintenanceFeedback(e.message,false,true);
+  }finally{
+    catalogLoading=false;renderReleaseCatalog();
+  }
 }
 $("check-updates").onclick=checkCatalog;
 async function saveReleaseSource(value){
   if(!token||busy)return;busy=true;
   try{const result=await api("release-source",{token:value});
     $("release-source-status").textContent=result.connected?"Repository access saved.":"Repository access removed.";
-    $("release-catalog").replaceChildren();
+    catalogEntries=null;$("release-catalog").replaceChildren();
     $("catalog-status").textContent="Check for updates when ready.";
   }catch(e){$("release-source-status").textContent=e.message;if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("release-source-status").append(sign);}}
   finally{busy=false;}
@@ -540,15 +622,41 @@ async function refreshUsage(){
     if(state){renderBudget();renderSettingsDirectory();}
   }catch(e){$("actual-spend").textContent="Budget reporting unavailable · not a cap";}
 }
-async function refresh() {
-  if(!token||updating)return;updating=true;
-  try{const next=await api("status");if(!token||redirecting)return;state=next;freshSession=false;$("login").hidden=true;$("dashboard").hidden=false;$("navigation").hidden=false;$("signout").hidden=false;render();if(state.runner_error)notice(state.runner_error);void refreshUsage();}
-  catch(e){if(token){$("connection").textContent="Offline";if(!state)authScreen("Unable to connect","Check your connection and try again.",refresh);else notice(e.message);}}
-  finally{updating=false;}
+async function refresh(afterCurrent=false) {
+  if(!token)return false;
+  if(refreshInFlight){const result=await refreshInFlight;return afterCurrent?refresh():result;}
+  refreshInFlight=(async()=>{
+    try{const next=await api("status");if(!token||redirecting)return false;state=next;freshSession=false;$("login").hidden=true;$("dashboard").hidden=false;$("navigation").hidden=false;$("signout").hidden=false;render();if(state.runner_error)notice(state.runner_error);void refreshUsage();return true;}
+    catch(e){if(token){$("connection").textContent="Offline";if(!state)authScreen("Unable to connect","Check your connection and try again.",refresh);else notice(e.message);}return false;}
+  })().finally(()=>{refreshInFlight=null;});
+  return refreshInFlight;
 }
-async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
-  showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget"].includes(data.action))?"setup":"overview");
-}}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
+async function mutate(path,data){
+  const maintenance=path==="catalog-release"||updateActions.has(data.action)||updateActions.has(state?.jobs?.find(j=>j.id===data.id)?.action)||!!pendingUpdateJob&&pendingUpdateJob.id===data.id;
+  if(busy){if(maintenance)maintenanceFeedback("Another request is being submitted. Please wait.",false,true);return;}
+  busy=true;
+  if(maintenance){maintenanceFeedback(path==="catalog-release"?"Preparing the verified update for review…":"Submitting update request…",false,true);renderReleaseCatalog();}
+  try{
+    const result=await api(path,data);
+    notice("Request accepted. Updates continue even if you close this app.");
+    // Use the returned reviewed plan immediately. A periodic status request
+    // may already be in flight and may contain pre-mutation state.
+    if(maintenance&&result.job){pendingUpdateJob=result.job;renderReleaseCatalog();}
+    const refreshed=await refresh(true);
+    if(maintenance){
+      const job=state?.jobs?.find(j=>j.id===data.id)||pendingUpdateJob||result.job;
+      maintenanceFeedback(job?.status==="awaiting-approval"?"Review the plan below, then approve it.":refreshed?"Request accepted. Progress is shown below.":"Request accepted. Status is temporarily unavailable; refresh to check progress.");
+      if(path==="catalog-release"||data.action&&updateActions.has(data.action))showPage("maintenance");
+      renderReleaseCatalog();$("update-operation").scrollIntoView?.({block:"start"});
+    }else if(["jobs","providers"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
+      showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget"].includes(data.action))?"setup":"overview");
+    }
+  }catch(e){
+    notice(e.message);
+    if(maintenance){showPage("maintenance");maintenanceFeedback(e.message,e.message.includes("Fresh sign-in"),true);}
+    else if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);$("notice").scrollIntoView?.({block:"center"});}
+  }finally{busy=false;if(state)render();}
+}
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
 document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.dataset.action));
 for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"rollback-backend",component});}

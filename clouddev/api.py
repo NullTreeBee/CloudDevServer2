@@ -47,7 +47,7 @@ def body_object(event):
     return data
 
 
-def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None):
+def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None, runtime=None):
     from clouddev.config import WorkspaceConfig
     from clouddev.state import new_request, approve, cancel, request_stop, active
     from clouddev.store import Conflict
@@ -59,6 +59,8 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         actor = actor_from_event(event, client_id, recent=recent, now=now.timestamp())
         state = store.read(default)
         if method == "GET" and path == "/api/status":
+            if runtime:
+                state={**state,"release_runtime":{**state.get("release_runtime",{}),"api":runtime}}
             return error_response(200, state)
         if method=="GET" and path=="/api/catalog":
             if releases is None:return error_response(503,{"error":"Release catalogue unavailable"})

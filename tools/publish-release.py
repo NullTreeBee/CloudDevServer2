@@ -18,8 +18,8 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from clouddev.releases import validate_release, canonical, DEFAULT_REPOSITORY, DEFAULT_REPOSITORY_ID
 
-def zip_component(component):
-    template=build.template()["Resources"]
+def zip_component(component,version=None):
+    template=build.template(release_version=version)["Resources"]
     source=template[component.title()+"Function"]["Properties"]["Code"]["ZipFile"]
     stream=io.BytesIO()
     with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as bundle:
@@ -39,7 +39,7 @@ def packages(manifest):
             names={"/":"index.html","/app.js":"app.js","/style.css":"style.css","/manifest.webmanifest":"manifest.webmanifest","/sw.js":"sw.js"}
             payload={**common,"schema":1,"assets":{path:(ROOT/"controller"/name).read_text() for path,name in names.items()}}
         elif component in {"api","runner"}:
-            payload={**common,"schema":2,"component":component,"code":base64.b64encode(zip_component(component)).decode()}
+            payload={**common,"schema":2,"component":component,"code":base64.b64encode(zip_component(component,common["version"])).decode()}
         elif component in {"opencode","code-server","codex"}:
             payload={**common,"schema":3,"component":component,"tool_version":item["tool_version"],"sha256":item["sha256"]}
         elif component=="infrastructure":
@@ -57,7 +57,7 @@ def build_release(manifest,output,repository=DEFAULT_REPOSITORY,repository_id=DE
     for name,data in [(entry["digest"]+".json",data) for entry,data in artifacts]+[("catalog.json",catalog)]:
         validate_release(json.loads(data))
         (output/name).write_bytes(data)
-    (output/"clouddev2-bootstrap.json").write_bytes(canonical(build.template(repository,repository_id)))
+    (output/"clouddev2-bootstrap.json").write_bytes(canonical(build.template(repository,repository_id,manifest["version"])))
     return [entry for entry,_ in artifacts]
 
 

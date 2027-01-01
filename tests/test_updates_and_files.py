@@ -1,4 +1,5 @@
 """Fail-closed release and private files regression tests; no live AWS."""
+import sys
 import base64
 import copy
 import hashlib
@@ -170,7 +171,14 @@ class ReleasePackageTests(unittest.TestCase):
             _,package=validate_release(json.loads((output/(digest+".json")).read_text()))
             import zipfile
             with zipfile.ZipFile(io.BytesIO(base64.b64decode(package["code"]))) as z:
-                compile(z.read("index.py"),"index.py","exec")
+                # The same release build labels the runtime, even with a different
+                # Lambda numeric version. Import in an isolated interpreter.
+                source=z.read("index.py")
+                compile(source,"index.py","exec")
+                with tempfile.TemporaryDirectory() as temp:
+                    script=Path(temp)/"index.py"
+                    script.write_bytes(source+b"\nassert _package.aws_entry.runtime_release({\"AWS_LAMBDA_FUNCTION_VERSION\":\"7\"}) == {\"lambda_version\":\"7\",\"version\":\"2.1.0\"}\n")
+                    subprocess.run([sys.executable,str(script)],check=True)
 
 
 class FilesTests(unittest.TestCase):

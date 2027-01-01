@@ -1,5 +1,5 @@
 // Only cache public static shell; API, auth callbacks and config are network-only.
-const CACHE="clouddev2-shell-v7";
+const CACHE="clouddev2-shell-v8";
 const SHELL=["/","/style.css","/app.js","/manifest.webmanifest"];
 self.addEventListener("install",event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL))));
 self.addEventListener("activate",event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith("clouddev2-shell-")&&k!==CACHE).map(k=>caches.delete(k))))));

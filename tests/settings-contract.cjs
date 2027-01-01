@@ -142,3 +142,42 @@ assert.equal($("actual-spend").textContent,"Managed alerts removed.");
 console.log("Budget settings DOM contract passed (simulated DOM, no browser)");
 
 require("./auth-contract.cjs");
+
+// The 2.0.4 controller's actual digest must remove its card, not hide API
+// and runner merely because their release labels have the same version.
+const controllerDigest="a".repeat(64),apiDigest="b".repeat(64),runnerDigest="c".repeat(64);
+state.controller_release=controllerDigest;state.jobs=[];delete state.stop_requested;
+ctx.catalogFixture=[
+ {component:"controller",version:"2.0.4",digest:controllerDigest,summary:"Controller"},
+ {component:"api",version:"2.0.4",digest:apiDigest,summary:"API"},
+ {component:"runner",version:"2.0.4",digest:runnerDigest,summary:"Runner"}
+];
+vm.runInContext("catalogEntries=catalogFixture;renderReleaseCatalog()",ctx);
+assert.equal($("controller-version").textContent,"Controller: 2.0.4");
+assert.equal($("release-catalog").children.length,2);
+assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Management API · 2.0.4"));
+assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Lifecycle worker · 2.0.4"));
+state.backend_versions={api:"2"};
+state.jobs=[{action:"update-backend",status:"succeeded",step:"Backend version activated",target_version:"2",proposed:{component:"api",version:"2.0.4",digest:apiDigest}}];
+vm.runInContext("renderReleaseCatalog()",ctx);
+assert.equal($("release-catalog").children.length,1);
+// A CloudFormation update may move a live alias without updating the old
+// job history; the actually executing version must win.
+state.release_runtime={api:{lambda_version:"3",version:"2.0.3"},runner:{lambda_version:"5",version:"2.0.4"}};
+vm.runInContext("renderReleaseCatalog()",ctx);
+assert.equal($("release-catalog").children.length,1);
+assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Management API · 2.0.4"));
+state.release_runtime.api.version="2.0.4";
+vm.runInContext("renderReleaseCatalog()",ctx);
+assert.equal($("release-catalog").children.length,0);
+assert.equal($("catalog-status").textContent,"All listed releases are installed.");
+// Old runner rollback doesn't report runtime build; last successful alias
+// change must supersede the stale observation.
+state.backend_versions.runner="4";
+state.release_runtime.runner.observed_at="2027-01-01T10:00:00Z";
+state.jobs.unshift({action:"rollback-backend",status:"succeeded",step:"Backend version activated",target_version:"4",completed:"2027-01-01T10:01:00Z",proposed:{component:"runner",version:"4"}});
+vm.runInContext("renderReleaseCatalog()",ctx);
+assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Lifecycle worker · 2.0.4"));
+console.log("Installed release and rollback catalogue contract passed");
+
+require("./update-contract.cjs");

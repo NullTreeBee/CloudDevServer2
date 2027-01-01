@@ -110,6 +110,34 @@ class Source(unittest.TestCase):
         result=route(event("/api/release-source",{"token":"ghp_broadclassic"}),Memory(),state(),"test",NOW,"eu-west-2",secure,"abc12345",release)
         self.assertEqual(result["statusCode"],400)
 
+    def test_backend_catalog_requests_are_reviewable_before_workspace_install(self):
+        for component in ("api","runner"):
+            with self.subTest(component=component):
+                releases=Mock()
+                releases.listed.return_value={"component":component,"digest":"a"*64,"version":"2.0.5"}
+                store=Memory()
+                denied=route(event("/api/catalog-release",{"id":ID,"digest":"a"*64},age=901),store,state(),"test",NOW,"eu-west-2",releases=releases)
+                self.assertEqual(denied["statusCode"],403)
+                self.assertEqual(json.loads(denied["body"])["error"],"Fresh sign-in required")
+                releases.listed.assert_not_called()
+                result=route(event("/api/catalog-release",{"id":ID,"digest":"a"*64}),store,state(),"test",NOW,"eu-west-2",releases=releases)
+                self.assertEqual(result["statusCode"],202)
+                job=json.loads(result["body"])["job"]
+                self.assertEqual(job["action"],"update-backend")
+                self.assertEqual(job["status"],"awaiting-approval")
+                self.assertEqual(job["proposed"]["component"],component)
+
+    def test_status_uses_executing_api_identity_without_mutating_saved_state(self):
+        store=Memory()
+        store.s["backend_versions"]={"api":"2"}
+        store.s["release_runtime"]={"runner":{"lambda_version":"4","version":"2.0.4"}}
+        runtime={"lambda_version":"3","version":"2.0.5"}
+        result=route(event("/api/status"),store,state(),"test",NOW,"eu-west-2",runtime=runtime)
+        data=json.loads(result["body"])
+        self.assertEqual(data["release_runtime"]["api"],runtime)
+        self.assertEqual(data["release_runtime"]["runner"]["lambda_version"],"4")
+        self.assertNotIn("api",store.s["release_runtime"])
+
     def test_publish_assets_and_trust_pin_without_aws(self):
         from unittest.mock import patch
         spec=importlib.util.spec_from_file_location("publisher",ROOT/"tools"/"publish-release.py")
