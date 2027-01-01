@@ -62,15 +62,84 @@ existing workspace; use Workspace setup again after destroying compute.
 Unrelated operations are shown in Activity and do not appear as setup steps.
 The installation ID is available under **Settings → Infrastructure** for troubleshooting.
 
-In the Tailscale admin console create a separate `tag:clouddev2-server` and
-narrow grants allowing your account to reach TCP 22 and 8445–8451 on that tag.
-Configure Tailscale SSH rules for the intended local user `dev`, not root or
-an unrestricted group. Enable MagicDNS and HTTPS certificates if required.
-Generate a short-lived, one-use, tagged auth key. Enter it directly in the
-controller's Workspace enrollment form, never in chat or source control.
-The key is sent over HTTPS to SSM SecureString, retrieved only by the host's
-fixed enrollment task and removed after use. Revoke unused keys if pairing
-fails. Do not enable Tailscale Funnel.
+### Configure Tailscale (once per tailnet)
+
+The controller includes the full guide under **Workspace → Private connections →
+Tailscale setup instructions**. Before installation, use **Prepare Tailscale
+first (optional)** from the setup review to configure the network without paying
+for a running EC2 instance. Generate the secret key only when ready to enroll.
+
+1. Open [Access controls](https://login.tailscale.com/admin/acls). In the Visual
+   editor, go to **Tags → Create tag**. If the V2 tag already exists, reuse it.
+   - **Tag name:** `clouddev2-server` (without the `tag:` prefix).
+   - **Tag owner:** select your own signed-in Tailscale administrator account.
+   - Save. The full saved tag is `tag:clouddev2-server`; use that exact value
+     in the following rules and auth-key selector, not the V1 tag.
+2. In **Visual editor → General access rules → Add rule**, use:
+
+   | Field | Value |
+   | --- | --- |
+   | Source | Your own Tailscale sign-in identity (select it from the list). |
+   | Destination | `tag:clouddev2-server` |
+   | Port and protocol | `tcp:22` and `tcp:8445-8451` as two separate entries |
+   | Advanced options | Leave blank |
+
+   Remove an existing `tcp:*` or all-ports chip from this new rule before
+   adding the entries. If the picker accepts only individual ports, add TCP 22,
+   8445, 8446, 8447, 8448, 8449, 8450 and 8451 separately. Save the grant.
+   SSH uses 22; the private web tools and previews use 8445–8451. Review
+   existing broad grants as well; adding a narrow grant does not override
+   another permissive grant. Do not overwrite rules belonging to other devices.
+3. In **Visual editor → Tailscale SSH → Add rule**, use:
+
+   | Field | Value |
+   | --- | --- |
+   | Source | Your own Tailscale sign-in identity |
+   | Destination | `tag:clouddev2-server` |
+   | As destination user | `dev` |
+   | Check mode | On |
+   | Check period | 12h |
+
+   Save the SSH rule. Do not allow root or all non-root users.
+   When Tailscale requires periodic identity verification, complete it in the
+   browser. See the [Visual editor reference](https://tailscale.com/docs/reference/visual-editor).
+4. Open [DNS](https://login.tailscale.com/admin/dns). Enable MagicDNS and HTTPS
+   Certificates; acknowledge the certificate-name disclosure if acceptable.
+   Certified hostnames can appear in the public certificate ledger, but access
+   remains restricted by Tailscale. Do not enable Funnel.
+   Install [Tailscale](https://tailscale.com/download) on your phone, sign into
+   the same tailnet and activate the VPN.
+
+### Create the auth key and enroll
+
+Once the workspace is installed and running:
+
+1. Open [Settings → Keys](https://login.tailscale.com/admin/settings/keys) →
+   **Generate auth key**.
+
+   | Field | Value |
+   | --- | --- |
+   | Description | Cloud Dev Server 2 |
+   | Reusable | Off |
+   | Expiration | 1 day |
+   | Ephemeral | Off (retain the server identity when stopped) |
+   | Pre-approved | On, if device approval is enabled and the option is available |
+   | Tags | On; select the full `tag:clouddev2-server` |
+
+2. Select **Generate key**. Copy the secret beginning `tskey-auth-`, not the tag
+   name or a Tailscale API key. Paste the secret into **Workspace → Tailscale auth
+   key (not the tag)** and select **Enroll workspace**. Never share the secret in
+   chat, screenshots, source control or logs.
+3. Wait for enrollment. This key is sent over HTTPS to SSM SecureString,
+   retrieved only by the host's fixed enrollment task and removed after use.
+   The one-day auth-key expiry does not disconnect an enrolled server.
+
+If pairing fails, check the intended V2 machine on the
+[Machines page](https://login.tailscale.com/admin/machines) for the correct tag
+and any outstanding device approval. If it is already enrolled but missing the
+tag, use Edit tags on that machine to add the V2 tag. Check HTTPS, MagicDNS and
+the access rules. Revoke unused incorrect keys, then generate a replacement as
+needed. See Tailscale's [auth-key documentation](https://tailscale.com/docs/features/access-control/auth-keys).
 
 After pairing, Development Hub, OpenCode, VS Code and Files private links appear if installed. The host generates
 independent tool passwords; use Shellfish or another private SSH client

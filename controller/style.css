@@ -126,3 +126,24 @@ button.machine-preset.selected{border-color:var(--primary);background:#1b312d;bo
 .update-all{width:100%;margin:0 0 8px}.update-queue-help{font-size:12px;margin:0 0 12px}
 
 .setup-recommendation{padding:12px;margin:12px 0 18px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}.setup-recommendation p{font-size:13px;margin:0}
+
+/* Phone-first Tailscale instructions, accessible before EC2 starts. */
+.tailscale-guide{border-top:1px solid var(--line);padding-top:14px;margin:12px 0 16px;scroll-margin-top:16px}
+.tailscale-guide>summary{font-size:16px;padding:8px 0;min-height:44px}
+.tailscale-guide>p,.tailscale-steps p,.tailscale-troubleshooting p,.pair-key-help,#pair-availability{font-size:14px;line-height:1.5}
+.tailscale-steps{padding-left:22px;margin:12px 0}
+.tailscale-steps>li{padding:12px 0 16px;border-bottom:1px solid var(--line)}
+.tailscale-steps>li::marker{color:var(--primary);font-weight:700}
+.tailscale-steps h3,#pair-form h3{font-size:16px;margin:0 0 8px}
+.tailscale-values{margin:12px 0;background:var(--bg);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tailscale-values>div{padding:10px 12px;border-bottom:1px solid var(--line)}
+.tailscale-values>div:last-child{border-bottom:0}
+.tailscale-values dt{font-size:12px;color:var(--muted);margin-bottom:5px}
+.tailscale-values dd{margin:0;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
+.tailscale-values code{user-select:all;overflow-wrap:anywhere;font-size:13px;min-width:0}
+.tailscale-values button{font-size:12px;min-height:44px;padding:8px 10px}
+.tailscale-troubleshooting{font-size:14px;padding:8px 0}
+#pair-form{border-top:1px solid var(--line);padding-top:16px;margin-top:16px}
+#pair-form label{font-size:14px}
+#pair-form button,#tailscale-back-to-setup{width:100%}
+#tailscale-back-to-setup{margin-top:12px}

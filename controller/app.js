@@ -842,6 +842,23 @@ function setupLiveJob(live,stage){
   if(state.instance_id&&["start","pair-tailscale","configure-providers"].includes(live.action))return live;
   return null;
 }
+function openTailscaleGuide(){
+  showPage("workspace");
+  $("tailscale-guide").open=true;
+  $("tailscale-guide").scrollIntoView({block:"start"});
+}
+let lastTailnetPaired=null;
+function renderTailscaleGuide(live,power){
+  const paired=!!state.instance_id&&!!state.tailnet_dns, canPair=!!state.instance_id&&!paired&&power==="running"&&!live;
+  if(paired!==lastTailnetPaired){
+    $("tailscale-guide").open=!paired;
+    lastTailnetPaired=paired;
+  }
+  $("pair-form").hidden=!canPair;
+  $("pair-availability").hidden=paired||canPair;
+  $("pair-availability").textContent=live?"Wait for the current operation to finish before enrolling.":power==="running"?"Finish workspace setup before enrolling.":"Prepare steps 1–4 now. Install or start the workspace before generating a key and enrolling.";
+  $("tailscale-back-to-setup").hidden=!!state.instance_id;
+}
 function renderSetup(live,power){
   const stage=setupStage(live,power),locked=!!live||busy||!!state.stop_requested||["pending","stopping"].includes(power),setupLive=setupLiveJob(live,stage);
   $("setup-panel").hidden=stage==="complete";
@@ -901,6 +918,8 @@ function renderSetup(live,power){
   $("setup-recommendation").hidden=!differs||stage!=="review"||!!setupLive;
   $("setup-recommended").disabled=locked;
   $("setup-recommended").onclick=()=>submitJob("configure-recommended");
+  $("setup-tailscale-help").onclick=openTailscaleGuide;
+  $("tailscale-back-to-setup").onclick=()=>showPage("setup");
   for(const b of document.querySelectorAll("#setup-review [data-settings]"))b.disabled=locked;
   for(const b of document.querySelectorAll("[data-setup-return]"))b.hidden=!!state.instance_id;
   const next=$("setup-followup-next");
@@ -912,7 +931,8 @@ function renderSetup(live,power){
     if(stage==="start")submitJob("start");
     else if(stage==="ai")openSettings("provider-settings");
     else if(stage==="failed")showPage("maintenance");
-    else {showPage("workspace");if(stage==="pair")$("pair-form").scrollIntoView({block:"start"});}
+    else if(stage==="pair")openTailscaleGuide();
+    else showPage("workspace");
   };
   const emergency=!!live&&(["running","pending","stopping"].includes(power)||live.action==="install"&&live.status!=="awaiting-approval");
   for(const id of ["stop-now","setup-stop-now"]){$(id).hidden=!emergency||(id==="setup-stop-now"&&!setupLive);$(id).disabled=busy||!!state.stop_requested;}
@@ -984,7 +1004,7 @@ function render(){
   renderAi(live,power);
   $("rollback-controller").disabled=!!live||!state.controller_history?.length;
   renderReleaseCatalog();
-  $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
+  renderTailscaleGuide(live,power);
 
   document.querySelectorAll("[data-action]").forEach(b=>{
     const a=b.dataset.action;b.disabled=!!live||busy||!!state.stop_requested||(a==="install"?!!state.instance_id||["pending","stopping"].includes(power):!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
@@ -1016,8 +1036,10 @@ setInterval(renderSession,15000);
 $("schedule-stop").onclick=()=>{const minutes=Number($("stop-delay").value);if(confirm("Automatically power off in "+minutes+" minutes or sooner if a runtime limit is reached? Running tasks will stop."))mutate("jobs",{id:crypto.randomUUID(),action:"schedule-stop",minutes});};
 $("cancel-schedule").onclick=()=>submitJob("cancel-scheduled-stop");
 document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=async()=>{
-  try{await navigator.clipboard.writeText(b.dataset.copy);notice("Command copied.");}
-  catch{notice("Clipboard unavailable. Select and copy the displayed command.");}
+  try{
+    await navigator.clipboard.writeText(b.dataset.copy);
+    b.textContent="Copied";setTimeout(()=>{b.textContent="Copy";},1600);
+  }catch{notice("Clipboard unavailable. Select and copy the displayed value.");}
 });
 const providerNames={bedrock:"Amazon Bedrock",gemini:"Google Gemini",openai:"OpenAI",anthropic:"Anthropic",openrouter:"OpenRouter",mistral:"Mistral",deepseek:"DeepSeek"};
 const aiConfig=()=>structuredClone(state.ai||{providers:{},default:null,concurrency:2,rpm:30,tpm:120000});

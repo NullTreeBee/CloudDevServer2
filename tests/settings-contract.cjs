@@ -7,6 +7,7 @@ class Node {
   setAttribute(name,value){this[name]=value;}
   removeAttribute(name){delete this[name];}
   focus(){this.focused=true;}
+  scrollIntoView(){this.scrolled=true;}
   replaceChildren(...nodes){this.children=[...nodes];}
   querySelector(tag){return walk(this).find(n=>n.tagName===tag);}
   get elements(){return {namedItem:n=>walk(this).find(x=>x.name===n)};}
@@ -306,6 +307,35 @@ assert.equal($("setup-error").hidden,false);
 assert.equal($("setup-error-text").textContent,"Configuration was not saved");
 state.jobs=[];state.stop_requested={};setup();assert.equal($("setup-install").disabled,true);
 console.log("Workspace setup DOM contract passed (simulated DOM, no browser)");
+// Pairing instructions remain readable before EC2 creation and during operations.
+const guideMarkup=html.slice(html.indexOf('id="tailscale-guide"'),html.indexOf('id="pair-form"'));
+for(const value of ["clouddev2-server","tag:clouddev2-server","tcp:22","tcp:8445-8451","dev"]){
+  assert.ok(guideMarkup.includes('data-copy="'+value+'"'),"copyable value: "+value);
+}
+for(const value of ["Create tag","General access rules","Tailscale SSH","HTTPS Certificates","Generate auth key","1 day","Ephemeral","Pre-approved","tskey-auth-"]){
+  assert.ok(guideMarkup.includes(value),"setup instruction: "+value);
+}
+assert.ok(guideMarkup.includes("does <strong>not</strong> include <code>tag:</code>"));
+assert.ok(guideMarkup.includes('https://login.tailscale.com/admin/settings/keys'));
+assert.ok(html.includes('Tailscale auth key (not the tag)'));
+assert.ok(!guideMarkup.includes("data-copy=\"tskey-auth-"),"never copy a fake/example secret");
+state.jobs=[];delete state.stop_requested;state.instance_id=null;state.tailnet_dns=null;state.power="absent";setup();
+$("setup-tailscale-help").onclick();
+assert.equal(pages.at(-1),"workspace");
+assert.equal($("tailscale-guide").open,true);assert.equal($("tailscale-guide").scrolled,true);
+const guideRender=()=>vm.runInContext('renderTailscaleGuide(state.jobs[0],state.power)',ctx);
+guideRender();assert.equal($("pair-form").hidden,true);assert.equal($("pair-availability").hidden,false);
+assert.equal($("tailscale-back-to-setup").hidden,false);
+$("tailscale-back-to-setup").onclick();assert.equal(pages.at(-1),"setup");
+$("tailscale-guide").open=false;guideRender();assert.equal($("tailscale-guide").open,false,"polling respects the user's collapsed guide");
+state.instance_id="i-test";state.power="running";setup();guideRender();
+assert.equal($("pair-form").hidden,false);assert.equal($("pair-availability").hidden,true);
+$("setup-followup-next").onclick();assert.equal(pages.at(-1),"workspace");assert.equal($("tailscale-guide").open,true);
+state.jobs=[{action:"pair-tailscale",status:"running"}];guideRender();assert.equal($("pair-form").hidden,true);
+state.jobs=[];state.tailnet_dns="example.tail123.ts.net";guideRender();
+assert.equal($("tailscale-guide").open,false);assert.equal($("pair-form").hidden,true);assert.equal($("pair-availability").hidden,true);
+console.log("Tailscale setup guide, exact copy values and enrollment availability passed");
+
 
 // Budget controls are independent of server power.
 const budgetForm=$("budget-form");
