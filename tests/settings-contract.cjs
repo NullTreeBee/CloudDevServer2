@@ -11,18 +11,20 @@ class Node {
 function walk(n){return [n,...n.children.flatMap(walk)];}
 const elements=new Map();
 const $=id=>{if(!elements.has(id))elements.set(id,new Node("div"));return elements.get(id);};
-const submitted=[];
+const submitted=[],pages=[],requests=[];
 const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],config:{
  region:"eu-west-2",bedrock_region:"eu-west-2",instance_type:"m7i-flex.large",root_gb:24,workspace_gb:40,
  max_session_hours:2,monthly_runtime_hours:60,monthly_budget_usd:25,ergo_monthly_budget_usd:8,
  enable_ergo:false,agent_concurrency:1,backup_interval_hours:0,backup_limit:7
 },hub_version:"test",runtime_seconds:3600,tailnet_dns:"example.tail123.ts.net"};
 const ctx=vm.createContext({state,config:{installation:"test",authOrigin:"https://auth.example"},$,element:(tag,text)=>new Node(tag,text),
- document:{createElement:tag=>new Node(tag)},notice:()=>{},terminal:new Set(["succeeded","failed","cancelled"]),busy:false,
+ document:{createElement:tag=>new Node(tag),querySelectorAll:selector=>selector==="[data-setup-return]"?[$("back-to-setup")]:[]},notice:()=>{},busy:false,
+ showPage:id=>pages.push(id),openSettings:id=>pages.push(id),mutate:(path,data)=>requests.push({path,data}),
  location:{origin:"https://controller.example"},submitJob:(action,config)=>submitted.push({action,config})});
 const start=source.indexOf("const features =");
 const end=source.indexOf("function render(){",start);
 assert.ok(start>=0&&end>start);
+vm.runInContext(source.slice(source.indexOf("const actions="),source.indexOf("const features =")),ctx);
 vm.runInContext(source.slice(start,end),ctx);
 const form=$("config-form"),feature=$("feature-form"),find=n=>form.elements.namedItem(n),flag=n=>feature.elements.namedItem(n);
 $("infra-form").append(new Node("button"));
@@ -52,3 +54,59 @@ assert.equal(submitted[1].config.workspace_gb,40);
 assert.equal(submitted[1].config.monthly_budget_usd,25);
 assert.equal(submitted[1].config.diagnostic_interval_minutes,0);
 console.log("Settings DOM contract passed (simulated DOM, no browser)");
+
+// The first-time install action lives exclusively in the setup page.
+const html=fs.readFileSync(require("node:path").join(__dirname,"../controller/index.html"),"utf8");
+assert.equal((html.match(/data-action="install"/g)||[]).length,1);
+assert.ok(html.slice(html.indexOf('id="setup"'),html.indexOf('id="workspace"')).includes('id="setup-install"'));
+assert.ok(!html.slice(html.indexOf('id="server-control"'),html.indexOf('id="session-panel"')).includes('data-action="install"'));
+function setup(){vm.runInContext('renderSetup(state.jobs.find(j=>!terminal.has(j.status)),state.power)',ctx);}
+state.instance_id=null;state.power="absent";state.tailnet_dns=null;state.jobs=[];
+state.config.instance_type="t3a.medium";state.features=submitted[0].config;
+setup();
+assert.equal($("server-control").hidden,true);
+assert.equal($("setup-panel").hidden,false);
+assert.equal($("setup-review").hidden,false);
+assert.equal($("setup-install").disabled,false);
+assert.equal($("back-to-setup").hidden,false);
+assert.ok(walk($("setup-config-summary")).some(n=>n.textContent.includes("t3a.medium")));
+assert.ok(!$("setup-features-summary").textContent.includes("VS Code"));
+$("setup-next").onclick();assert.equal(pages.at(-1),"setup");
+const job={id:"job-1",action:"install",status:"awaiting-approval",step:"accepted",plan_digest:"digest",plan:{current:state.config,proposed:null}};
+state.jobs=[job];setup();
+assert.equal($("setup-review").hidden,true);
+assert.equal($("setup-operation").hidden,false);
+assert.equal($("setup-next").textContent,"View installation");
+assert.equal($("setup-stop-now").hidden,true);
+let approve=walk($("setup-job")).find(n=>n.textContent==="Approve plan");
+assert.ok(approve);approve.onclick();
+assert.equal(requests.at(-1).path,"approve");assert.equal(requests.at(-1).data.digest,"digest");
+job.status="running";job.step="initializing-tools";state.instance_id="i-test";state.power="running";setup();
+assert.equal($("setup-stop-now").hidden,false);
+assert.equal($("server-control").hidden,true);
+assert.equal($("setup-panel").hidden,false);
+assert.ok(walk($("setup-job")).some(n=>n.textContent.includes("initializing-tools")));
+job.status="failed";job.error="Bootstrap failed";setup();
+assert.equal($("setup-error").hidden,false);
+assert.equal($("setup-followup-next").textContent,"View maintenance and recovery");
+assert.equal($("server-control").hidden,false);
+job.status="succeeded";setup();
+assert.equal($("setup-followup-next").textContent,"Configure Tailscale");
+state.power="stopped";setup();$("setup-followup-next").onclick();
+assert.equal(submitted.at(-1).action,"start");
+state.power="running";state.tailnet_dns="example.tail123.ts.net";setup();
+assert.equal($("setup-followup-next").textContent,"Configure AI provider");
+state.ai={default:"bedrock/model"};setup();
+assert.equal($("setup-panel").hidden,true);
+assert.equal($("server-control").hidden,false);
+// Rebuild must restore setup even if old pairing/default model data survives.
+state.instance_id=null;state.power="absent";setup();
+assert.equal($("setup-panel").hidden,false);assert.equal($("server-control").hidden,true);
+assert.equal($("setup-review").hidden,false);
+state.jobs=[{...job,status:"running",action:"configure"}];setup();
+assert.equal($("setup-install").disabled,true);
+state.jobs=[{...job,status:"failed",action:"configure",error:"Configuration was not saved"}];setup();
+assert.equal($("setup-error").hidden,false);
+assert.equal($("setup-error-text").textContent,"Configuration was not saved");
+state.jobs=[];state.stop_requested={};setup();assert.equal($("setup-install").disabled,true);
+console.log("Workspace setup DOM contract passed (simulated DOM, no browser)");

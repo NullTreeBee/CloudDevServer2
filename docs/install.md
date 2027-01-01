@@ -32,11 +32,16 @@ an explicit spending limit and authorization. It does not modify V1.
 
 ## Workspace
 
-Open Settings to configure optional features, review costs, copy connection
-addresses and choose compute/storage/provider settings. See [Settings and cost-conscious operation](settings-and-costs.md). Review the plan and approve it. Choose Install,
-approve and leave the controller open or close it; the scheduled runner
-continues. Bootstrap normally takes several minutes. The instance is not
-accessible until private enrollment.
+On Overview, select **Continue setup**. Review the saved compute, storage,
+runtime limits, budget alert and optional features. Edit workspace settings or
+features if needed, review and approve any changes, and return to Workspace
+setup. See [Settings and cost-conscious operation](settings-and-costs.md).
+Select **Review installation**, then **Approve plan** to create and start EC2.
+Installation progress and emergency stop are available during setup, and the
+scheduled runner continues if you close the controller. Bootstrap normally
+takes several minutes. Once installation finishes, continue setup for private
+Tailscale enrollment and (if enabled) an AI provider. Server control is for an
+existing workspace; use Workspace setup again after destroying compute.
 
 In the Tailscale admin console create a separate `tag:clouddev2-server` and
 narrow grants allowing your account to reach TCP 22 and 8445–8451 on that tag.

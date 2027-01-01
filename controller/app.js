@@ -66,6 +66,7 @@ function renderJob(job,controls){
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
     }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
+    if(job.action==="install")box.append(element("p","Creates and starts "+job.plan.current.instance_type+" with "+job.plan.current.root_gb+" GiB system storage and the persistent workspace disk. Compute charges begin when EC2 starts; budget alerts are not hard spending caps."));
     if(job.action==="configure-features")box.append(element("p","This retains your data. Save open work and stop active Docker containers first: changing service settings may close editor connections. Stop active Hub agents, previews and Git operations before applying. A stopped workspace applies the policy on next start."));
     if(job.action==="install-hub")box.append(element("p","Installs the bundled, private workspace hub. Stop active agents and previews first. Files remains available if setup fails."));
     if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
@@ -189,6 +190,68 @@ function renderSettingsDirectory(){
   const retainedKnown=Number.isInteger(retained)&&JSON.stringify(state.retained_storage_ids||[])===JSON.stringify([...(state.retained_volumes||[])].sort());
   $("cost-breakdown").replaceChildren(kv("Software updates","Immutable GitHub releases; no separate signing key"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv("AWS reported spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · budget data may lag":"Not yet available"),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
 }
+// Derive setup progress from the saved workspace state, not browser storage.
+// This also resumes safely after a refresh, a failed install or a compute rebuild.
+function setupStage(live,power){
+  if(live?.action==="install")return "installing";
+  if(!state.instance_id)return "review";
+  if(state.jobs.find(j=>j.action==="install")?.status==="failed"&&!state.tailnet_dns)return "failed";
+  if(state.tailnet_dns&&(state.ai?.default||!featureEffective().managed_ai))return "complete";
+  if(power!=="running")return "start";
+  return state.tailnet_dns?"ai":"pair";
+}
+function renderSetup(live,power){
+  const stage=setupStage(live,power),locked=!!live||busy||!!state.stop_requested||["pending","stopping"].includes(power);
+  $("setup-panel").hidden=stage==="complete";
+  $("server-control").hidden=!state.instance_id||stage==="installing";
+  const messages={
+    review:"Review your settings and install your private workspace.",
+    installing:live?.status==="awaiting-approval"?"Review and approve your installation plan.":"Workspace installation is in progress.",
+    failed:"Installation needs attention before you can finish setup.",
+    start:"Start the workspace to continue setup.",
+    pair:"Connect Tailscale to enable private access to your workspace.",
+    ai:"Connect an AI provider and choose a default model.",
+    complete:"Your workspace is ready."
+  };
+  $("setup-step").textContent=messages[stage];
+  $("setup-next").textContent=stage==="installing"?"View installation":"Continue setup";
+  $("setup-next").onclick=()=>showPage("setup");
+  // Progress and approval must remain reachable during a running operation.
+  $("setup-review").hidden=stage!=="review";
+  $("setup-followup").hidden=["review","installing"].includes(stage);
+  $("setup-operation").hidden=!live;
+  $("setup-job").replaceChildren(...(live?[renderJob(live,true)]:[]));
+  const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features"].includes(j.action));
+  $("setup-error").hidden=!(error?.status==="failed"&&["review","failed"].includes(stage));
+  $("setup-error-text").textContent=error?.error||"Check Activity for the operation result.";
+  const cfg=state.config,flags=featureEffective();
+  const summary=[
+    ["Instance",cfg.instance_type+" · "+cfg.region],
+    ["Storage",cfg.root_gb+" GiB system · "+cfg.workspace_gb+" GiB workspace"],
+    ["Runtime limits",cfg.max_session_hours+"h per session · "+cfg.monthly_runtime_hours+"h/month"],
+    ["Budget alert","$"+cfg.monthly_budget_usd+" per month"]
+  ];
+  $("setup-config-summary").replaceChildren(...summary.map(([label,value])=>{
+    const row=element("div","","setup-summary-row");row.append(element("span",label),element("strong",value));return row;
+  }));
+  $("setup-features-summary").textContent=features.filter(([key])=>flags[key]).map(([,label])=>label).join(", ")||"No optional features enabled";
+  $("setup-install").disabled=locked;
+  for(const b of document.querySelectorAll("#setup-review [data-settings]"))b.disabled=locked;
+  for(const b of document.querySelectorAll("[data-setup-return]"))b.hidden=!!state.instance_id;
+  const next=$("setup-followup-next");
+  $("setup-followup-title").textContent=({failed:"Installation needs attention",start:"Start your workspace",pair:"Private access",ai:"AI provider",complete:"Setup complete"})[stage]||"";
+  $("setup-followup-text").textContent=messages[stage];
+  next.textContent=({failed:"View maintenance and recovery",start:"Start workspace",pair:"Configure Tailscale",ai:"Configure AI provider",complete:"Open workspace"})[stage]||"";
+  next.disabled=locked&&["start","pair","ai"].includes(stage);
+  next.onclick=()=>{
+    if(stage==="start")submitJob("start");
+    else if(stage==="ai")openSettings("provider-settings");
+    else if(stage==="failed")showPage("maintenance");
+    else {showPage("workspace");if(stage==="pair")$("pair-form").scrollIntoView({block:"start"});}
+  };
+  const emergency=!!live&&(["running","pending","stopping"].includes(power)||live.action==="install"&&live.status!=="awaiting-approval");
+  for(const id of ["stop-now","setup-stop-now"]){$(id).hidden=!emergency;$(id).disabled=busy||!!state.stop_requested;}
+}
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status));
   const power=state.power||"absent";
@@ -220,12 +283,7 @@ function render(){
     }
     links.append(element("p","SSH: dev@"+state.tailnet_dns+" · port 22"));
   }
-  $("stop-now").hidden=!(!!live&&["running","pending","stopping"].includes(power)||live?.action==="install");
-  $("stop-now").disabled=!!state.stop_requested;
-  $("setup-panel").hidden=!!state.tailnet_dns&&(!!state.ai?.default||!featureEffective().managed_ai);
-  $("setup-step").textContent=!state.instance_id?"1. Review settings, then install your workspace.":power!=="running"?"2. Start the workspace before private enrollment.":state.tailnet_dns?"3. Connect an AI provider and choose your default model.":"2. Enroll Tailscale to unlock OpenCode, VS Code, files and SSH.";
-  $("setup-next").disabled=!!live||["pending","stopping"].includes(power);
-  $("setup-next").onclick=()=>{if(!state.instance_id)document.querySelector('[data-page="settings"]').click();else if(power==="stopped")submitJob("start");else document.querySelector(state.tailnet_dns?'[data-settings="provider-settings"]':'[data-page="workspace"]').click();};
+  renderSetup(live,power);
   const versions=state.backend_versions||{},history=state.backend_history||{};
   $("backend-versions").textContent="API Lambda: "+(versions.api||"built-in")+" · Worker Lambda: "+(versions.runner||"built-in");
   $("rollback-api").disabled=!!live||!history.api?.length;
@@ -264,7 +322,7 @@ function render(){
   $("pair-form").hidden=!!state.tailnet_dns||power!=="running"||!!live;
 
   document.querySelectorAll("[data-action]").forEach(b=>{
-    const a=b.dataset.action;b.disabled=!!live||busy||(a==="install"?!!state.instance_id:!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
+    const a=b.dataset.action;b.disabled=!!live||busy||!!state.stop_requested||(a==="install"?!!state.instance_id||["pending","stopping"].includes(power):!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
   });
   const flags=featureEffective();
   for(const node of document.querySelectorAll("[data-feature]"))node.hidden=!flags[node.dataset.feature];
@@ -397,16 +455,26 @@ async function refresh() {
   catch(e){if(token){$("connection").textContent="Offline";if(!state)login(e.message);else notice(e.message);}}
   finally{updating=false;}
 }
-async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval"))document.querySelector('[data-page="overview"]').click();}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
+async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
+  showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features"].includes(data.action))?"setup":"overview");
+}}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
 document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.dataset.action));
 for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"rollback-backend",component});}
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
-$("stop-now").onclick=()=>mutate("stop-now",{});
+for(const id of ["stop-now","setup-stop-now"])$(id).onclick=()=>mutate("stop-now",{});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};
-document.querySelectorAll("[data-page]").forEach(b=>b.onclick=()=>{for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==b.dataset.page;for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");b.setAttribute("aria-current","page");});
-for(const b of document.querySelectorAll("[data-settings]"))b.onclick=()=>{document.querySelector('[data-page="settings"]').click();$(b.dataset.settings).scrollIntoView({block:"start"});};
-for(const b of document.querySelectorAll("[data-goto]"))b.onclick=()=>document.querySelector('[data-page="'+b.dataset.goto+'"]').click();
+function showPage(id){
+  for(const page of document.querySelectorAll(".page"))page.hidden=page.id!==id;
+  for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");
+  document.querySelector('[data-page="'+(id==="setup"?"overview":id)+'"]').setAttribute("aria-current","page");
+  window.scrollTo(0,0);
+}
+function openSettings(id){showPage("settings");$(id).scrollIntoView({block:"start"});}
+for(const b of document.querySelectorAll("[data-page]"))b.onclick=()=>showPage(b.dataset.page);
+for(const b of document.querySelectorAll("[data-settings]"))b.onclick=()=>openSettings(b.dataset.settings);
+for(const b of document.querySelectorAll("[data-goto]"))b.onclick=()=>showPage(b.dataset.goto);
+for(const b of document.querySelectorAll("[data-setup-return]"))b.onclick=()=>showPage("setup");
 try{await exchange();if(token)await refresh();else login();}catch(e){login(e.message);}
 if(!location.pathname.startsWith("/recovery")&&"serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 let pollAt=Date.now();
