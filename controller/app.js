@@ -639,7 +639,10 @@ function renderReleaseCatalog(){
   else if(!available.length)status.textContent=catalogEntries.length?"All listed releases are installed.":"No releases published yet.";
   else status.textContent=available.length+" update"+(available.length===1?"":"s")+" available";
   if(activeOperation&&!live&&!pendingUpdateJob&&available.length)status.textContent+=" · Another operation is active.";
-  const key=JSON.stringify([components.map(c=>[c,compactVersion(c),installedRelease(c)]),available,job,locked,reload,!!state.stop_requested,catalogEntries!==null]);
+  // A reviewed job remains active after the request completes. Include busy
+  // independently: its approval/cancel controls must unlock on completion
+  // even when the catalogue-wide "locked" state has not changed.
+  const key=JSON.stringify([components.map(c=>[c,compactVersion(c),installedRelease(c)]),available,job,busy,catalogLoading,activeOperation,reload,!!state.stop_requested,catalogEntries!==null]);
   if(key===catalogRenderKey)return; // Keep expanded technical details and focus during unchanged polls.
   catalogRenderKey=key;
   const list=$("release-catalog");
@@ -856,6 +859,7 @@ function render(){
   if(aiTab.hidden&&aiTab.getAttribute("aria-current")==="page")document.querySelector('[data-page="overview"]').click();
   renderConfig();
   renderSettingsDirectory();
+  maybeCheckCatalog();
 }
 function renderSession(){
   const start=state?.session_start?Date.parse(state.session_start):NaN;
@@ -941,6 +945,11 @@ $("provider-form").onsubmit=e=>{
  sendAi(next,name!=="bedrock"&&key?name:null,name!=="bedrock"?key:null);
 };
 $("ai-limits").onsubmit=e=>{e.preventDefault();const next=aiConfig();next.default=$("default-model").value||null;next.concurrency=Number($("ai-concurrency").value);next.rpm=Number($("ai-rpm").value);next.tpm=Number($("ai-tpm").value);sendAi(next);};
+function maybeCheckCatalog(){
+  // If Maintenance was opened during another request, automatically retry
+  // the initial catalogue check when rendering after that request completes.
+  if(state&&token&&$("maintenance").hidden===false&&!catalogAutoChecked&&!catalogLoading&&!busy)void checkCatalog();
+}
 async function checkCatalog(){
   if(!token||catalogLoading||busy)return;
   catalogLoading=true;catalogEntries=null;catalogError=false;catalogAutoChecked=true;
@@ -962,7 +971,7 @@ async function saveReleaseSource(value){
     $("release-source-status").textContent=result.connected?"Repository access saved.":"Repository access removed.";
     catalogEntries=null;catalogError=false;catalogAutoChecked=false;renderReleaseCatalog();
   }catch(e){$("release-source-status").textContent=e.message;if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("release-source-status").append(sign);}}
-  finally{busy=false;if(state)renderReleaseCatalog();}
+  finally{busy=false;if(state){renderReleaseCatalog();maybeCheckCatalog();}}
 }
 $("release-source-form").onsubmit=e=>{e.preventDefault();const field=$("release-source-token");const value=field.value;field.value="";saveReleaseSource(value);};
 $("clear-release-source").onclick=()=>saveReleaseSource(null);
@@ -1029,7 +1038,7 @@ function showPage(id){
   document.querySelector('[data-page="'+(id==="setup"?"overview":id)+'"]').setAttribute("aria-current","page");
   if(id==="settings")selectSettingsSection(selectedSettingsSection);
   window.scrollTo(0,0);
-  if(id==="maintenance"&&!catalogAutoChecked&&!catalogLoading&&!busy)void checkCatalog();
+  if(id==="maintenance")maybeCheckCatalog();
 }
 function openSettings(id){selectSettingsSection(id);showPage("settings");}
 for(const b of document.querySelectorAll("[data-page]"))b.onclick=()=>showPage(b.dataset.page);

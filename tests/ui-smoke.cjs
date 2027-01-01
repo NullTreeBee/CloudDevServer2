@@ -98,6 +98,11 @@ const server=http.createServer(async(req,res)=>{
   await page.locator("#update-api").getByText("Up to date",{exact:true}).waitFor();
   await runner.getByRole("button",{name:"Review update"}).click();
   await runner.getByRole("button",{name:"Install update",exact:true}).waitFor();
+  // The plan may arrive during the request; it becomes actionable without
+  // pressing Check for updates or forcing a catalogue redraw.
+  await page.waitForFunction(()=>[...document.querySelectorAll("#update-runner button")].filter(b=>["Install update","Cancel"].includes(b.textContent)).length===2&&[...document.querySelectorAll("#update-runner button")].filter(b=>["Install update","Cancel"].includes(b.textContent)).every(b=>!b.disabled));
+  assert.equal(await runner.getByRole("button",{name:"Install update",exact:true}).isEnabled(),true);
+  assert.equal(await runner.getByRole("button",{name:"Cancel",exact:true}).isEnabled(),true);
   assert.equal(await runner.getByRole("button",{name:"Review update"}).count(),0);
   assert.equal((await runner.innerText()).includes(releases[2].digest),false);
   await runner.getByText("Technical details",{exact:true}).click();

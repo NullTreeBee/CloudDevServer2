@@ -2,6 +2,22 @@ const vm=require("node:vm"),fs=require("node:fs"),assert=require("node:assert/st
 const source=fs.readFileSync(require("node:path").join(__dirname,"../controller/app.js"),"utf8");
 const mutate=source.slice(source.indexOf("async function mutate("),source.indexOf("function submitJob("));
 const refresh=source.slice(source.indexOf("async function refresh("),source.indexOf("async function mutate("));
+// Maintenance opened during a submission must check automatically once
+// the request ends; ordinary polling must not repeatedly call GitHub.
+const autoCheck=source.slice(source.indexOf("function maybeCheckCatalog("),source.indexOf("async function checkCatalog("));
+function testAutoCheck(){
+  const panel={hidden:false};let checks=0;
+  const ctx=vm.createContext({state:{jobs:[]},token:"token",busy:true,catalogAutoChecked:false,catalogLoading:false,$:()=>panel,
+    checkCatalog:()=>{checks++;ctx.catalogAutoChecked=true;}});
+  vm.runInContext(autoCheck,ctx);
+  const run=()=>vm.runInContext("maybeCheckCatalog()",ctx);
+  run();assert.equal(checks,0);
+  ctx.busy=false;run();assert.equal(checks,1);
+  run();assert.equal(checks,1);
+  ctx.catalogAutoChecked=false;panel.hidden=true;run();assert.equal(checks,1);
+  panel.hidden=false;ctx.catalogLoading=true;run();assert.equal(checks,1);
+}
+testAutoCheck();
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});return {promise,resolve};}
 async function test(){
  const state={jobs:[],instance_id:null},waiting=deferred(),statuses=[waiting.promise,Promise.resolve({jobs:[{id:"review",action:"update-backend",status:"awaiting-approval"}]})];

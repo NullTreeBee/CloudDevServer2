@@ -307,8 +307,16 @@ assert.ok(label(updateRow("runner"),"Available 2.0.4"));
 state.release_runtime.runner={lambda_version:"4",version:"2.0.3"};
 const proposed={component:"runner",version:"2.0.4",digest:runnerDigest};
 const review={id:"review-runner",action:"update-backend",status:"awaiting-approval",step:"accepted",proposed,plan:{proposed,current:{}},plan_digest:"approved-plan"};
+// Reproduce the real submission sequence: the server returns the reviewed
+// plan while the request is still busy; the same plan remains active after
+// the request finishes. The user must not have to re-check the catalogue.
+ctx.busy=true;
 state.jobs.unshift(review);
 refreshUpdates();
+assert.ok(buttons(updateRow("runner")).every(b=>b.disabled),"approval and cancel are locked while submitting");
+ctx.busy=false;
+refreshUpdates();
+assert.ok(buttons(updateRow("runner")).every(b=>!b.disabled),"approval and cancel unlock when submission finishes, without refreshing the catalogue");
 assert.equal(updateRows().length,3);
 assert.ok(label(updateRow("runner"),"Ready to install"));
 assert.ok(label(updateRow("runner"),"2.0.3 → 2.0.4"));
@@ -328,6 +336,8 @@ const sameRow=updateRow("runner");refreshUpdates();assert.equal(updateRow("runne
 review.status="running";review.step="health-check";refreshUpdates();
 assert.ok(label(updateRow("runner"),"Checking new version"));
 assert.deepEqual(buttons(updateRow("runner")).map(b=>b.textContent),["Cancel"]);
+ctx.busy=true;refreshUpdates();assert.equal(buttons(updateRow("runner"))[0].disabled,true);
+ctx.busy=false;refreshUpdates();assert.equal(buttons(updateRow("runner"))[0].disabled,false,"running job cancellation unlocks without catalogue refresh");
 review.status="failed";review.error="Candidate health check failed";refreshUpdates();
 assert.ok(label(updateRow("runner"),"Candidate health check failed"));
 assert.ok(buttons(updateRow("runner")).some(b=>b.textContent==="Retry update"));
