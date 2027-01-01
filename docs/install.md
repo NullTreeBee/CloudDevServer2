@@ -43,12 +43,14 @@ estimated compute prices. Review the already-provisioned workspace disk and
 choose the hard runtime allowances before installing. Leave advanced settings
 alone unless needed. Review and approve any changes, then return to Workspace
 setup. No preset starts the EC2 instance. See [Settings and cost-conscious operation](settings-and-costs.md).
-Select **Review installation**, then **Approve plan** to create and start EC2.
+Select **Review installation**, then **Install workspace** on the review card to create and start EC2.
 Installation progress and emergency stop are available during setup, and the
 scheduled runner continues if you close the controller. Bootstrap normally
 takes several minutes. Once installation finishes, continue setup for private
 Tailscale enrollment and (if enabled) an AI provider. Server control is for an
 existing workspace; use Workspace setup again after destroying compute.
+Unrelated operations are shown in Activity and do not appear as setup steps.
+The installation ID is available under **Settings → Infrastructure** for troubleshooting.
 
 In the Tailscale admin console create a separate `tag:clouddev2-server` and
 narrow grants allowing your account to reach TCP 22 and 8445–8451 on that tag.

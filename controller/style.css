@@ -112,3 +112,11 @@ button.machine-preset.selected{border-color:var(--primary);background:#1b312d;bo
 .setup-install-area{border-top:1px solid var(--line);padding-top:4px}
 .configuration-review .setup-summary-row{align-items:start}
 @media(max-width:390px){.settings-jump{grid-template-columns:repeat(2,minmax(0,1fr))}.machine-preset strong{font-size:13px}.machine-preset small{font-size:11px}.workspace-advanced{padding:11px}}
+
+/* Keep setup approvals and progress in the same flow, without a duplicate card. */
+.brand{min-width:0}
+.brand>div{line-height:1.25;min-width:0}
+.setup-operation{margin-bottom:14px}
+.setup-operation .job{padding:18px;border-radius:18px;background:var(--panel)}
+.setup-blocked p{margin:0 0 10px}
+@media(max-width:360px){.setup-operation .job{padding:14px}}

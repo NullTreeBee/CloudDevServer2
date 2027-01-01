@@ -95,9 +95,41 @@ async function api(path,body,retried=false) {
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
 const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
-function renderJob(job,controls){
+const setupJobNames={
+  install:["Install workspace","Install workspace"],
+  configure:["Workspace settings","Save settings"],
+  "configure-budget":["Budget alerts","Save budget alerts"],
+  "configure-features":["Developer tools","Save tool settings"],
+  start:["Start workspace","Start workspace"],
+  "pair-tailscale":["Private access","Connect Tailscale"],
+  "configure-providers":["AI provider","Save provider"]
+};
+function setupJobStatus(job){
+  if(job.status==="awaiting-approval")return "Ready to review";
+  if(job.status==="queued")return "Waiting to start";
+  if(job.status==="running")return ({
+    begin:"Preparing your workspace",
+    launching:"Creating your server",
+    "attaching-storage":"Connecting your workspace disk",
+    "resizing-storage":"Increasing disk storage",
+    "initializing-tools":"Setting up developer tools",
+    "installing-codex":"Installing Codex",
+    "installing-hub":"Installing Development Hub",
+    "restoring-ai-settings":"Restoring AI preferences",
+    "applying-ai-settings":"Configuring AI providers",
+    "preparing-feature-aware-hub":"Preparing Development Hub",
+    "installing-optional-codex":"Installing Codex",
+    "applying-feature-settings":"Applying tool preferences",
+    "changing-instance-type":"Changing machine size",
+    starting:"Starting your server",
+    "enrolling-private-network":"Connecting your private network"
+  })[job.step]||"Working…";
+  return job.status==="succeeded"?"Complete":job.status==="failed"?"Needs attention":"Cancelled";
+}
+function renderJob(job,controls,context=""){
   if(updateActions.has(job.action))return renderUpdateJob(job,controls,false);
-  const box=element("div","","job"),component=job.proposed?.component;box.append(element("h3",(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",job.action==="configure"&&job.status==="awaiting-approval"?"Ready to review":job.status+" · "+job.step));
+  const box=element("div","","job"),component=job.proposed?.component,setup=context==="setup";
+  box.append(element("h3",setup&&setupJobNames[job.action]?setupJobNames[job.action][0]:(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",setup?setupJobStatus(job):job.action==="configure"&&job.status==="awaiting-approval"?"Ready to review":job.status+" · "+job.step));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
     const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+(job.plan.current[k]??"—")+" → "+v).join("\n"):"";
@@ -138,7 +170,7 @@ function renderJob(job,controls){
     if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
-    const row=element("div","","actions"), approve=element("button","Approve plan","primary"),cancel=element("button","Cancel");
+    const row=element("div","","actions"), approve=element("button",setup&&setupJobNames[job.action]?setupJobNames[job.action][1]:"Approve plan","primary"),cancel=element("button","Cancel");
     approve.disabled=busy;cancel.disabled=busy;approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
     cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(approve,cancel);box.append(row);
   } else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)))){
@@ -701,7 +733,7 @@ function renderSettingsDirectory(){
   }
   form.querySelector("button").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
   form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,Number(v)]));if(data.api_burst<data.api_rate){notice("API burst must be at least the API rate.");return;}submitJob("configure-infrastructure",data);};
-  $("settings-infra").replaceChildren(kv("Installation",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+installedLabel("controller")+" · API "+installedLabel("api")+" · Runner "+installedLabel("runner")+" · Hub "+(state.hub_version||"not installed")));
+  $("settings-infra").replaceChildren(kv("Installation ID",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+installedLabel("controller")+" · API "+installedLabel("api")+" · Runner "+installedLabel("runner")+" · Hub "+(state.hub_version||"not installed")));
   const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.config.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
   const retained=state.retained_storage_gb,reported=verifiedBudgetUsage(),scope=savedBudget().budget_scope,actual=reported?.costs?.total?.actual,bedrock=reported?.costs?.bedrock?.actual;
   const retainedKnown=Number.isInteger(retained)&&JSON.stringify(state.retained_storage_ids||[])===JSON.stringify([...(state.retained_volumes||[])].sort());
@@ -717,8 +749,15 @@ function setupStage(live,power){
   if(power!=="running")return "start";
   return state.tailnet_dns?"ai":"pair";
 }
+function setupLiveJob(live,stage){
+  if(!live||stage==="complete")return null;
+  if(live.action==="install")return live;
+  if(!state.instance_id&&["configure","configure-features","configure-budget"].includes(live.action))return live;
+  if(state.instance_id&&["start","pair-tailscale","configure-providers"].includes(live.action))return live;
+  return null;
+}
 function renderSetup(live,power){
-  const stage=setupStage(live,power),locked=!!live||busy||!!state.stop_requested||["pending","stopping"].includes(power);
+  const stage=setupStage(live,power),locked=!!live||busy||!!state.stop_requested||["pending","stopping"].includes(power),setupLive=setupLiveJob(live,stage);
   $("setup-panel").hidden=stage==="complete";
   $("server-control").hidden=!state.instance_id||stage==="installing";
   const messages={
@@ -730,16 +769,18 @@ function renderSetup(live,power){
     ai:"Connect an AI provider and choose a default model.",
     complete:"Your workspace is ready."
   };
-  $("setup-step").textContent=messages[stage];
-  $("setup-next").textContent=stage==="installing"?"View installation":"Continue setup";
+  $("setup-step").textContent=setupLive&&setupLive.action!=="install"?(setupJobNames[setupLive.action][0]+" · "+setupJobStatus(setupLive)):messages[stage];
+  $("setup-next").textContent=stage==="installing"?"View installation":setupLive?(setupLive.status==="awaiting-approval"?"Review changes":"View progress"):"Continue setup";
   $("setup-next").onclick=()=>showPage("setup");
-  // Progress and approval must remain reachable during a running operation.
-  $("setup-review").hidden=stage!=="review";
-  $("setup-followup").hidden=["review","installing"].includes(stage);
-  $("setup-operation").hidden=!live;
-  $("setup-job").replaceChildren(...(live?[renderJob(live,true)]:[]));
+  // Show only the actual setup task, in place of the review/follow-up.
+  // Unrelated software updates and maintenance belong in Activity/Maintain.
+  $("setup-review").hidden=stage!=="review"||!!setupLive;
+  $("setup-followup").hidden=["review","installing"].includes(stage)||!!setupLive;
+  $("setup-operation").hidden=!setupLive;
+  $("setup-job").replaceChildren(...(setupLive?[renderJob(setupLive,true,"setup")]:[]));
+  $("setup-blocked").hidden=!live||!!setupLive||stage==="complete";
   const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features","configure-budget"].includes(j.action));
-  $("setup-error").hidden=!(error?.status==="failed"&&["review","failed"].includes(stage));
+  $("setup-error").hidden=!!setupLive||!(error?.status==="failed"&&["review","failed"].includes(stage));
   $("setup-error-text").textContent=error?.error||"Check Activity for the operation result.";
   const cfg=state.config,flags=featureEffective(),rate=effectiveInstanceRate(cfg);
   const spec=instanceSpecs[cfg.instance_type];
@@ -779,7 +820,7 @@ function renderSetup(live,power){
     else {showPage("workspace");if(stage==="pair")$("pair-form").scrollIntoView({block:"start"});}
   };
   const emergency=!!live&&(["running","pending","stopping"].includes(power)||live.action==="install"&&live.status!=="awaiting-approval");
-  for(const id of ["stop-now","setup-stop-now"]){$(id).hidden=!emergency;$(id).disabled=busy||!!state.stop_requested;}
+  for(const id of ["stop-now","setup-stop-now"]){$(id).hidden=!emergency||(id==="setup-stop-now"&&!setupLive);$(id).disabled=busy||!!state.stop_requested;}
 }
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status));
@@ -1054,7 +1095,6 @@ async function initialize(){
     if(!response.ok)throw Error("Configuration unavailable");
     config=await response.json();
     if(!config?.authOrigin||!config?.clientId||!config?.installation)throw Error("Configuration unavailable");
-    $("installation").textContent=config.installation;
   }catch(e){
     authScreen("Unable to connect","Check your connection and try again.",initialize);
     initializing=false;return;

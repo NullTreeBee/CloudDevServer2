@@ -40,6 +40,8 @@ const server=http.createServer(async(req,res)=>{
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.goto("http://127.0.0.1:"+server.address().port);
   await page.getByRole("heading",{name:"Stopped",exact:true}).waitFor();
+  await page.locator("header").getByText("Cloud Dev Server",{exact:true}).waitFor();
+  assert.equal(await page.locator("header small").count(),0);
   assert.equal(await page.getByRole("button",{name:"Start",exact:true}).isEnabled(),true);
   assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),false);
   await page.getByRole("button",{name:"Settings"}).click();
