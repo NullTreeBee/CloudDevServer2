@@ -64,6 +64,45 @@ The installation ID is available under **Settings → Infrastructure** for troub
 
 ### Configure Tailscale (once per tailnet)
 
+**Recommended: automatic setup.** On **Workspace → Private connections → Automatic
+Tailscale setup**, create a one-day **API access token** (not an auth key) in
+[Tailscale Settings → Keys](https://login.tailscale.com/admin/settings/keys).
+Paste it into the controller and enter your exact sign-in email. Select **Review
+automatic setup**. Verify the proposed tag, ports, SSH rule, MagicDNS and HTTPS
+changes, and approve. Existing rules and comments are preserved; existing broad
+grants are not removed. HTTPS certificate names are publicly logged. A new server
+receives a one-use, one-hour tagged auth key; an already-enrolled matching server
+can retry without another key. Only opt into retagging when the reviewed device
+name and IP are yours. The controller does not approve unrelated devices.
+
+The administrative API token is used in the HTTPS setup requests only, never
+stored or sent to EC2. Revoke it in Tailscale after setup. If a request fails
+partway through, review again: completed network changes are not undone. If the
+server already appears in Machines, **Retry existing connection without a key**
+repairs private routes after correcting tags/approval/HTTPS.
+
+**Optional: future enrollment without keys.** Use the latest management stack
+template and controller/API/lifecycle worker versions. In AWS IAM → Account
+settings, enable outbound identity federation (one account-wide opt-in; not
+performed automatically). In the automatic Tailscale form select **Enable
+automatic future enrollment**. The app creates an OIDC trust for the exact
+lifecycle role ARN and installation-specific audience, with only the Tailscale
+`auth_keys` scope and the dedicated server tag. Future installed running
+workspaces are enrolled automatically, once per instance; a failure can be
+retried with **Enroll using AWS identity**. No long-lived OAuth client secret
+is stored. If disabling the feature, also revoke the matching CloudDev2 trust
+credential under [Tailscale Trust credentials](https://login.tailscale.com/admin/settings/trust-credentials).
+Existing private connections are not removed.
+
+An older installation can use ordinary automatic setup and no-key retry with
+controller/API updates alone. The new scoped federation IAM permission and
+detailed SSM enrollment diagnostics require an **in-place CloudFormation stack
+update** with the release's `clouddev2-bootstrap.json` using the existing
+parameters. Review the change set first; do not create a second installation or
+replace the encrypted workspace volume. The older manual workflow remains below.
+
+#### Manual setup
+
 The controller includes the full guide under **Workspace → Private connections →
 Tailscale setup instructions**. Before installation, use **Prepare Tailscale
 first (optional)** from the setup review to configure the network without paying
@@ -138,7 +177,7 @@ If pairing fails, check the intended V2 machine on the
 [Machines page](https://login.tailscale.com/admin/machines) for the correct tag
 and any outstanding device approval. If it is already enrolled but missing the
 tag, use Edit tags on that machine to add the V2 tag. Check HTTPS, MagicDNS and
-the access rules. Revoke unused incorrect keys, then generate a replacement as
+the access rules. Revoke unused incorrect keys, then retry without a key if already connected; generate a replacement only if
 needed. See Tailscale's [auth-key documentation](https://tailscale.com/docs/features/access-control/auth-keys).
 
 After pairing, Development Hub, OpenCode, VS Code and Files private links appear if installed. The host generates

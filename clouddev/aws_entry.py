@@ -54,8 +54,10 @@ def api_handler(event, context):
     releases = from_env(boto3,env,github=True)
     from clouddev.usage import usage
     metrics = lambda state: usage(budget_client(boto3), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc), state, env.get("BUDGET_MANAGED")=="true")
+    from clouddev.tailscale import aws_identity
+    identity = (lambda: aws_identity(boto3,env)) if env.get("TAILSCALE_RUNNER_ROLE") else None
     return route(event, store, default_state(env), env["CLIENT_ID"],
-                 datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics, runtime=None if recovery else runtime_release(env))
+                 datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics, runtime=None if recovery else runtime_release(env), tailscale_identity=identity)
 
 
 def should_wake_updater(state,now):
@@ -83,12 +85,14 @@ def runner_handler(event, context):
     workspace = Workspace(boto3.client("ec2"), boto3.client("ssm"), env, BOOTSTRAP_FILES, budget_client(boto3), boto3.client("sns") if env.get("AGENT_TOPIC") else None,
         boto3.client("pricing",region_name="us-east-1",config=__import__("botocore.config",fromlist=["Config"]).Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1})) if env.get("PRICE_LOOKUP")=="true" else None)
     workspace.volume = state.get("volume_id") or env["VOLUME"]
+    if env.get("TAILSCALE_FEDERATION")=="true":
+        workspace.sts=boto3.client("sts",region_name=env["AWS_REGION"],endpoint_url="https://sts."+env["AWS_REGION"]+".amazonaws.com",config=__import__("botocore.config",fromlist=["Config"]).Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1}))
     from clouddev.releases import from_env
     workspace.releases = from_env(boto3,env)
     try:
         updated = step(state, workspace, datetime.now(timezone.utc))
         identity=runtime_release(env)
-        if identity:identity.update(update_queue_protocol=1,setup_profile_protocol=1)
+        if identity:identity.update(update_queue_protocol=1,setup_profile_protocol=1, tailscale_federation_protocol=1 if env.get("TAILSCALE_FEDERATION")=="true" else 0)
         previous=updated.get("release_runtime",{}).get("runner",{})
         if identity and any(previous.get(k)!=v for k,v in identity.items()):
             updated.setdefault("release_runtime",{})["runner"]={**identity,"observed_at":datetime.now(timezone.utc).isoformat()}

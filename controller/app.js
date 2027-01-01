@@ -12,6 +12,7 @@ function authScreen(title,message="",retry=null,buttonLabel="Try again"){
   $("signin").textContent=buttonLabel;$("signin").hidden=!retry;$("signin").onclick=retry;
 }
 function clearSession(){
+  if(typeof clearTailnetPlan==="function")clearTailnetPlan();
   token=null;state=null;
   for(const key of [tokenKey,refreshKey,oauthKey])sessionStorage.removeItem(key);
 }
@@ -844,16 +845,31 @@ function setupLiveJob(live,stage){
 }
 function openTailscaleGuide(){
   showPage("workspace");
-  $("tailscale-guide").open=true;
-  $("tailscale-guide").scrollIntoView({block:"start"});
+  if(state?.tailscale_setup_supported){$("tailscale-automatic").open=true;$("tailscale-automatic").scrollIntoView({block:"start"});}
+  else {$("tailscale-guide").open=true; $("tailscale-guide").scrollIntoView({block:"start"});}
 }
 let lastTailnetPaired=null;
+let tailnetBusy=false, tailnetPlan=null;
 function renderTailscaleGuide(live,power){
   const paired=!!state.instance_id&&!!state.tailnet_dns, canPair=!!state.instance_id&&!paired&&power==="running"&&!live;
   if(paired!==lastTailnetPaired){
-    $("tailscale-guide").open=!paired;
+    $("tailscale-guide").open=!paired&&!state.tailscale_setup_supported;
+    $("tailscale-automatic").open=!paired;
     lastTailnetPaired=paired;
   }
+  const automatic=!!state.tailscale_setup_supported, federation=!!state.tailscale_federation;
+  $("tailscale-automatic").hidden=!automatic;
+  $("tailnet-setup-state").textContent=federation?"Automatic future enrollment is enabled.":state.tailscale_network_prepared?"Tailnet prepared. Connect or retry when the workspace is running.":"Prepare your private network in one guided setup.";
+  $("tailnet-federation").disabled=!state.tailscale_federation_available||federation;
+  $("tailnet-federation-help").textContent=federation?"Future servers can generate a short-lived key without another API access token.":state.tailscale_federation_available?"Optional: enable outbound identity federation once in AWS IAM → Account settings. Only the exact lifecycle role and enrollment-key scope will be trusted.":"Optional future enrollment requires a one-time management-stack update. Basic automatic setup works without it.";
+  $("tailnet-review").disabled=!!live||busy||tailnetBusy||!!state.stop_requested;
+  $("tailnet-apply").disabled=$("tailnet-review").disabled;
+  $("tailnet-disable").hidden=!federation;
+  $("tailnet-disable").disabled=$("tailnet-review").disabled;
+  $("pair-retry").hidden=!automatic||!state.instance_id||power!=="running";
+  $("pair-retry").disabled=!!live||busy||tailnetBusy||!!state.stop_requested;
+  $("pair-federated").hidden=!automatic||!federation||!state.instance_id||power!=="running"||paired;
+  $("pair-federated").disabled=$("pair-retry").disabled;
   $("pair-form").hidden=!canPair;
   $("pair-availability").hidden=paired||canPair;
   $("pair-availability").textContent=live?"Wait for the current operation to finish before enrolling.":power==="running"?"Finish workspace setup before enrolling.":"Prepare steps 1–4 now. Install or start the workspace before generating a key and enrolling.";
@@ -1182,6 +1198,47 @@ document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.
 for(const component of ["api","runner"]){$("rollback-"+component).onclick=()=>mutate("jobs",{id:crypto.randomUUID(),action:"rollback-backend",component});}
 $("rollback-controller").onclick=()=>submitJob("rollback-controller");
 for(const id of ["stop-now","setup-stop-now"])$(id).onclick=()=>mutate("stop-now",{});
+function tailnetInput(mode){return {mode,token:$("tailnet-token").value.trim(),source:$("tailnet-source").value.trim(),federation:$("tailnet-federation").checked,retag:$("tailnet-retag").checked};}
+function clearTailnetPlan(clearSecret=true){
+  tailnetPlan=null;$("tailnet-plan").hidden=true;
+  if(clearSecret)$("tailnet-token").value="";
+}
+function tailnetMessage(message){$("tailnet-feedback").textContent=message;}
+async function tailnetRequest(body){
+  tailnetBusy=true;if(state)renderTailscaleGuide((state.jobs||[]).find(job=>!terminal.has(job.status)),state.power);
+  try{return await api("pair",body);}
+  catch(e){
+    tailnetMessage(e.message+(body.mode==="apply"?" Some approved changes may already be applied; review again.":""));
+    if(e.message.includes("Fresh sign-in")){clearTailnetPlan();const sign=element("button","Sign in again","primary");sign.onclick=logout;$("tailnet-feedback").append(sign);}
+    return null;
+  }finally{tailnetBusy=false;if(state)render();}
+}
+$("tailnet-form").onsubmit=async e=>{
+  e.preventDefault();if(tailnetBusy||busy)return;clearTailnetPlan(false);tailnetMessage("Checking your current tailnet…");
+  const input=tailnetInput("preview"),result=await tailnetRequest(input);
+  if(!result)return;
+  tailnetPlan={id:result.id,source:input.source,federation:input.federation,retag:input.retag};
+  $("tailnet-changes").replaceChildren(...result.changes.map(change=>element("li",change)));
+  $("tailnet-device").textContent=result.device?"Existing device: "+result.device.hostname+" · "+result.device.addresses.join(", ")+" · "+(result.device.owner||"tagged device")+" · "+result.device.id:"";
+  $("tailnet-role").textContent=result.role?"Trusted AWS role: "+result.role:"";
+  $("tailnet-plan").hidden=false;tailnetMessage("");$("tailnet-plan").scrollIntoView({block:"start"});
+};
+$("tailnet-apply").onclick=async()=>{
+  if(!tailnetPlan||tailnetBusy||busy)return;
+  const input=tailnetInput("apply");
+  if(["source","federation","retag"].some(key=>input[key]!==tailnetPlan[key])){clearTailnetPlan(false);tailnetMessage("Options changed; review again.");return;}
+  const body={...input,id:tailnetPlan.id,confirm:true};
+  clearTailnetPlan();tailnetMessage("Applying reviewed network changes…");
+  const result=await tailnetRequest(body);
+  if(result){tailnetMessage(result.job?"Network prepared. Enrollment is queued. Revoke your temporary API token in Tailscale.":"Network prepared. Revoke your temporary API token. Install or start the workspace to continue.");await refresh(true);}
+};
+$("tailnet-cancel").onclick=()=>{clearTailnetPlan();tailnetMessage("Review cancelled. No changes applied.");};
+$("tailnet-disable").onclick=async()=>{
+  if(!confirm("Disable future automatic enrollment here? You must also revoke this CloudDev2 trust credential in Tailscale → Trust credentials. Existing private connections are not removed."))return;
+  const result=await tailnetRequest({mode:"disable-federation",confirm:true});if(result){tailnetMessage("Disabled locally. Revoke the matching CloudDev2 trust credential in Tailscale.");await refresh(true);}
+};
+$("pair-retry").onclick=()=>mutate("pair",{id:crypto.randomUUID(),mode:"retry"});
+$("pair-federated").onclick=()=>mutate("pair",{id:crypto.randomUUID(),mode:"federated"});
 $("pair-form").onsubmit=e=>{e.preventDefault();const input=$("pair-key");const key=input.value;input.value="";mutate("pair",{id:crypto.randomUUID(),key});};
 const settingsSections=["configuration-settings","feature-settings","cost-settings","provider-settings","connection-settings","infra-settings"];
 let selectedSettingsSection="configuration-settings";

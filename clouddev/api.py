@@ -47,9 +47,9 @@ def body_object(event):
     return data
 
 
-def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None, runtime=None):
+def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None, runtime=None, tailscale_identity=None):
     from clouddev.config import WorkspaceConfig
-    from clouddev.state import new_request, approve, cancel, request_stop, find_job, update_queue_supported, validate_queue_request, queue_releases, queue_results, recommended_setup, recommended_setup_supported
+    from clouddev.state import new_request, approve, cancel, request_stop, find_job, update_queue_supported, validate_queue_request, queue_releases, queue_results, recommended_setup, recommended_setup_supported, active
     from clouddev.store import Conflict
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = event.get("rawPath")
@@ -61,7 +61,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if method == "GET" and path == "/api/status":
             if runtime:
                 state={**state,"release_runtime":{**state.get("release_runtime",{}),"api":runtime}}
-            return error_response(200, {**state,"update_queue_supported":update_queue_supported(state),
+            return error_response(200, {**state,"tailscale_setup_supported":True,"tailscale_federation_available":bool(tailscale_identity),"update_queue_supported":update_queue_supported(state),
                 "recommended_setup":recommended_setup(state) if not state.get("instance_id") and state.get("power","absent")=="absent" and recommended_setup_supported(state) else None})
         if method=="GET" and path=="/api/catalog":
             if releases is None:return error_response(503,{"error":"Release catalogue unavailable"})
@@ -72,6 +72,9 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             return error_response(200, metrics(state))
         if method != "POST":
             return error_response(404, {"error": "Not found"})
+        lock=state.get("tailscale_setup_lock")
+        if lock and now.timestamp()-lock["at"]<90 and path!="/api/stop-now":
+            raise ValueError("Tailscale setup is applying; wait a moment and retry.")
         if path == "/api/jobs":
             if set(data) - {"id", "action", "config", "snapshot_id", "volume_id", "component","minutes"}:
                 raise ValueError("Unknown request fields")
@@ -177,26 +180,98 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
                 raise
             return error_response(202,{"job":job})
         if path == "/api/pair":
-            import re
-            if set(data) != {"id", "key"} or secure_parameters is None:
-                raise ValueError("Invalid pairing request")
-            key = data["key"]
-            if not isinstance(key, str) or not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]{12,256}", key):
+            from clouddev.tailscale import Tailnet, valid_auth_key, plan_request, prepare, digest_plan, apply_network, mint_key
+            import copy
+            import uuid
+            mode=data.get("mode")
+            if secure_parameters is None:
+                raise ValueError("Pairing unavailable")
+            def save_latest(change):
+                for _ in range(5):
+                    current=store.read(default)
+                    updated=copy.deepcopy(current)
+                    change(updated)
+                    try:
+                        return store.write(current,updated)
+                    except Conflict:
+                        continue
+                raise Conflict("State changed")
+            def queue_pair(current, jid, key=None, federated=False):
+                updated, job=new_request(current,"pair-tailscale",jid,actor,{"mode":"federated"} if federated else None,now)
+                if updated==current:return job
+                if current.get("instance_id"):updated["tailscale_auto_attempt"]=current["instance_id"]
+                name=f"/clouddev2/{installation}/pair/{job['id']}"
+                if key is not None:
+                    secure_parameters.put_parameter(Name=name,Value=key,Type="SecureString",Overwrite=False)
+                try:store.write(current,updated)
+                except Conflict:
+                    if key is not None:secure_parameters.delete_parameter(Name=name)
+                    raise
+                return job
+            if mode in {"preview","apply"}:
+                plan_request(data)
+                if active(state) or state.get("update_queue") or state.get("stop_requested"):
+                    raise ValueError("Wait for active operations before configuring Tailscale.")
+                identity=tailscale_identity() if data["federation"] and tailscale_identity else None
+                if data["federation"] and state.get("release_runtime",{}).get("runner",{}).get("tailscale_federation_protocol")!=1:
+                    raise ValueError("Update the lifecycle worker and AWS stack before enabling workload federation.")
+                client=Tailnet(data["token"])
+                plan=prepare(client,state,installation,data["source"],data["federation"],data["retag"],identity)
+                digest=digest_plan(data["token"],plan)
+                if mode=="preview":
+                    receipt={"id":str(uuid.uuid4()),"digest":digest,"actor":actor,"at":now.timestamp()}
+                    store.write(state,{**state,"tailscale_preview":receipt})
+                    return error_response(200,{"id":receipt["id"],"changes":plan["changes"],"device":plan["device"],
+                        "role":(plan["trust"] or {}).get("subject")})
+                receipt=state.get("tailscale_preview") or {}
+                if (receipt.get("id")!=data["id"] or receipt.get("actor")!=actor or
+                    not 0<=now.timestamp()-receipt.get("at",0)<=600 or receipt.get("digest")!=digest):
+                    raise ValueError("Setup changed or review expired; review again before applying.")
+                # Consume a reviewed receipt before making any external changes.
+                claimed={**state,"tailscale_setup_lock":{"id":data["id"],"at":now.timestamp()}}
+                claimed.pop("tailscale_preview",None)
+                store.write(state,claimed)
+                try:
+                    trust=apply_network(client,plan,installation)
+                    def finish(current):
+                        if current.get("tailscale_setup_lock",{}).get("id")!=data["id"]:
+                            raise Conflict("Setup lock changed")
+                        if trust:
+                            current["tailscale_federation"]=trust
+                            if plan["instance_id"] and plan["power"]=="running":current["tailscale_auto_attempt"]=plan["instance_id"]
+                        current["tailscale_network_prepared"]=True
+                        current.pop("tailscale_setup_lock",None)
+                    current=save_latest(finish)
+                    if current.get("instance_id") and current.get("power")=="running" and not current.get("stop_requested"):
+                        # Existing devices need no new key, even if private routes failed.
+                        key=None if plan["device"] or trust else mint_key(client,installation)
+                        job=queue_pair(current,str(uuid.uuid4()),key,federated=bool(trust and not plan["device"]))
+                        return error_response(202,{"prepared":True,"job":job})
+                    return error_response(200,{"prepared":True})
+                except Exception:
+                    def unlock(current):
+                        if current.get("tailscale_setup_lock",{}).get("id")==data["id"]:
+                            current.pop("tailscale_setup_lock",None)
+                    save_latest(unlock)
+                    # Network writes are intentionally not rolled back; repeat a fresh
+                    # preview to reconcile safely rather than remove another user's rules.
+                    raise
+            if mode=="disable-federation":
+                if set(data)!={"mode","confirm"} or data["confirm"] is not True or active(state):
+                    raise ValueError("Confirm disabling automatic enrollment when no operation is active.")
+                updated=copy.deepcopy(state)
+                updated.pop("tailscale_federation",None)
+                updated.pop("tailscale_auto_attempt",None)
+                store.write(state,updated)
+                return error_response(200,{"disabled":True})
+            if mode in {"retry","federated"}:
+                if set(data)!={"id","mode"} or state.get("power")!="running":raise ValueError("Start the workspace before retrying enrollment")
+                if mode=="federated" and (not state.get("tailscale_federation") or state.get("release_runtime",{}).get("runner",{}).get("tailscale_federation_protocol")!=1):
+                    raise ValueError("Configure workload federation first.")
+                return error_response(202,{"job":queue_pair(state,data["id"],federated=mode=="federated")})
+            if set(data)!={"id","key"} or not valid_auth_key(data.get("key")):
                 raise ValueError("Enter a valid Tailscale auth key")
-            updated, job = new_request(state, "pair-tailscale", data["id"], actor, None, now)
-            if updated == state:
-                return error_response(202, {"job": job})
-            name = f"/clouddev2/{installation}/pair/{job['id']}"
-            secure_parameters.put_parameter(Name=name, Value=key, Type="SecureString", Overwrite=False)
-            try:
-                store.write(state, updated)
-            except Conflict:
-                secure_parameters.delete_parameter(Name=name)
-                raise
-            except Exception:
-                # On an ambiguous write, avoid deleting a key the worker may need.
-                raise
-            return error_response(202, {"job": job})
+            return error_response(202,{"job":queue_pair(state,data["id"],data["key"])})
         if path == "/api/approve":
             if set(data) - {"id", "digest", "confirm"}:
                 raise ValueError("Unknown approval fields")

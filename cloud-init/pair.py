@@ -8,20 +8,40 @@ import tempfile
 from pathlib import Path
 
 
+class PairError(Exception):
+    pass
+
+
+def pair_status():
+    try:
+        # NeedsLogin can return nonzero with valid JSON; do not print stderr.
+        result=subprocess.run(["tailscale","status","--json"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=30)
+        status=json.loads(result.stdout)
+        if not isinstance(status,dict):raise ValueError()
+        return status
+    except Exception:
+        raise PairError("status") from None
+
+
 def pair(installation, job, region):
     if not re.fullmatch(r"[a-z0-9]{8,16}", installation) or not re.fullmatch(r"[a-zA-Z0-9-]{16,64}", job):
-        raise ValueError("Invalid enrollment identity")
+        raise PairError("not-ready")
     if os.geteuid() != 0 or not Path("/var/lib/dev-platform-ready").is_file():
-        raise ValueError("Workspace not ready")
+        raise PairError("not-ready")
     import boto3
     ssm = boto3.client("ssm", region_name=region)
     param = f"/clouddev2/{installation}/pair/{job}"
-    # Recover a completed enrollment after a lost SSM response without a key.
-    status = json.loads(subprocess.run(["tailscale", "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout)
+    status = pair_status()
+    if status.get("BackendState") == "NeedsMachineAuth":
+        raise PairError("approval")
+    # Recover already-enrolled machines without generating or consuming a key.
     if status.get("BackendState") != "Running":
-        key = ssm.get_parameter(Name=param, WithDecryption=True)["Parameter"]["Value"]
+        try:
+            key = ssm.get_parameter(Name=param, WithDecryption=True)["Parameter"]["Value"]
+        except Exception:
+            raise PairError("missing-key") from None
         if not re.fullmatch(r"tskey-auth-[A-Za-z0-9_-]{12,256}", key):
-            raise ValueError("Invalid auth key format")
+            raise PairError("key-rejected")
         fd, path = tempfile.mkstemp(dir="/run", prefix="clouddev2-pair-")
         try:
             with os.fdopen(fd, "w") as stream:
@@ -30,30 +50,48 @@ def pair(installation, job, region):
             subprocess.run(["tailscale", "up", "--auth-key=file:"+path, "--ssh",
                             "--hostname=clouddev2-"+installation], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        except Exception:
+            if pair_status().get("BackendState")=="NeedsMachineAuth":
+                raise PairError("approval") from None
+            raise PairError("key-rejected") from None
         finally:
             os.unlink(path)
     else:
-        subprocess.run(["tailscale", "set", "--ssh=true"], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-    enrolled = json.loads(subprocess.check_output(["tailscale","status","--json"],stderr=subprocess.DEVNULL))
+        try:
+            subprocess.run(["tailscale", "set", "--ssh=true"], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except Exception:
+            raise PairError("status") from None
+    enrolled = pair_status()
+    if enrolled.get("BackendState")=="NeedsMachineAuth":
+        raise PairError("approval")
+    if enrolled.get("BackendState")!="Running":
+        raise PairError("not-connected")
     if "tag:clouddev2-server" not in (enrolled.get("Self",{}).get("Tags") or []):
-        raise ValueError("Use a dedicated V2 tagged node")
-    # Serve only; never expose through Funnel. HTTPS must be enabled in the tailnet.
-    feature_routes(read_policy())
-    status = json.loads(subprocess.check_output(["tailscale","status","--json"],stderr=subprocess.DEVNULL))
-    dns = status.get("Self",{}).get("DNSName","").rstrip(".")
-    if status.get("BackendState") != "Running" or not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", dns):
-        raise ValueError("Tailscale connection not ready")
+        raise PairError("wrong-tag")
+    dns = enrolled.get("Self",{}).get("DNSName","").rstrip(".")
+    if not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", dns):
+        raise PairError("dns")
+    try:
+        # Serve only; never expose through Funnel.
+        feature_routes(read_policy())
+    except Exception:
+        raise PairError("https") from None
     try:
         ssm.delete_parameter(Name=param)
     except ssm.exceptions.ParameterNotFound:
         pass
+    except Exception:
+        raise PairError("cleanup") from None
     print(dns)
 
 
 if __name__=="__main__":
     try:
         pair(*sys.argv[1:])
+    except PairError as exc:
+        print("CLOUDDEV2_PAIR_ERROR:"+str(exc), file=sys.stderr)
+        sys.exit(1)
     except Exception:
-        print("Tailscale enrollment failed; check auth key, HTTPS and tailnet policy", file=sys.stderr)
+        print("CLOUDDEV2_PAIR_ERROR:status", file=sys.stderr)
         sys.exit(1)

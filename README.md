@@ -65,7 +65,7 @@ it in the AWS CloudFormation console and review the parameters and permissions.
 The checked-in installer is ready to use: no release workflow, GitHub CLI login in AWS, or signing key is required to install. Private GitHub releases require an optional read-only repository token only when you want to fetch updates. Some upstream tools are downloaded from their public release hosts. Initial AWS authorization
 and Tailscale policy approval are still required.
 
-The controller includes [step-by-step Tailscale setup](docs/install.md#configure-tailscale-once-per-tailnet), including the exact V2 tag, network and SSH rules, HTTPS settings, and one-use key values. Prepare the network before installing EC2 if desired.
+The controller includes reviewed automatic Tailscale setup, optional AWS workload identity enrollment, and [step-by-step manual Tailscale setup](docs/install.md#configure-tailscale-once-per-tailnet), including the exact V2 tag, network and SSH rules, HTTPS settings, and one-use key values. Prepare the network before installing EC2 if desired.
 
 See [Development Hub setup and workflows](docs/development-hub.md) for phone-first operation, existing V2 upgrades, preview restrictions and acceptance requirements.
 

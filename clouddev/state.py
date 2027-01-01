@@ -322,6 +322,9 @@ def new_request(state, action, job_id, actor, proposed, now):
     elif action == "rollback-controller":
         if not isinstance(proposed,dict) or set(proposed)!={"digest"} or proposed["digest"] not in state.get("controller_history",[]):
             raise ValueError("No previous controller release")
+    elif action == "pair-tailscale":
+        if proposed is not None and (proposed != {"mode":"federated"} or not state.get("tailscale_federation")):
+            raise ValueError("Invalid pairing mode")
     elif proposed is not None:
         raise ValueError("Unexpected operation parameters")
     job = {

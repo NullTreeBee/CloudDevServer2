@@ -168,7 +168,9 @@ class Workspace:
                 name = invocation.get("StandardOutputContent", "").strip()
                 if re.fullmatch(r"[a-z0-9.-]+\.ts\.net", name):
                     return name, command_id
-            return "failed", command_id
+            from clouddev.tailscale import PAIR_ERRORS
+            reason = re.search(r"(?m)^CLOUDDEV2_PAIR_ERROR:([a-z-]+)$", invocation.get("StandardErrorContent", ""))
+            return ("failed:"+reason.group(1) if reason and reason.group(1) in PAIR_ERRORS else "failed"), command_id
         result = self.ssm.send_command(InstanceIds=[instance_id], DocumentName=self.env["PAIR_DOCUMENT"],
             Parameters={"JobId":[job_id]}, TimeoutSeconds=300, Comment="CloudDevServer2 private enrollment")
         return None, result["Command"]["CommandId"]
@@ -504,6 +506,10 @@ def step(state, workspace, now):
         out.pop("idle_since",None)
     session = (now - datetime.fromisoformat(out["session_start"])).total_seconds() if out.get("session_start") else 0
     limit = out["runtime_seconds"] >= config["monthly_runtime_hours"] * 3600
+    def clean_pair():
+        if job and job.get("action")=="pair-tailscale":
+            try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/pair/{job['id']}")
+            except Exception:pass
     if out.get("stop_requested"):
         if iid and power in {"running","pending"}:
             workspace.ec2.stop_instances(InstanceIds=[iid])
@@ -512,6 +518,7 @@ def step(state, workspace, now):
         if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
             return out
         if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","install-hub","configure-features","schedule-stop","cancel-scheduled-stop"}:
+            clean_pair()
             active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
                 step="emergency-stop",error="Stopped at operator request")
         out.pop("stop_requested",None)
@@ -523,6 +530,7 @@ def step(state, workspace, now):
         out["power"] = "stopping"
         out.pop("stop_at",None)
         if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
+            clean_pair()
             active(out).update(status="failed", step="scheduled-stop" if scheduled else "runtime-limit", error="Scheduled stop reached" if scheduled else "Runtime allowance reached")
         return out
     # The stop/runtime guards above always run first. Promote just one persisted
@@ -532,6 +540,17 @@ def step(state, workspace, now):
     job = active(out)
     if job:out.pop("idle_since",None)
     if not job:
+        # Once per instance (explicit retries remain available). The runtime and
+        # emergency-stop guards have already run; never start a stopped server.
+        lock=out.get("tailscale_setup_lock") or {}
+        if (iid and power=="running" and out.get("tailscale_federation") and not out.get("tailnet_dns")
+                and out.get("tailscale_auto_attempt")!=iid and getattr(workspace,"sts",None)
+                and (not lock or now.timestamp()-lock.get("at",0)>=90)):
+            import uuid
+            from clouddev.state import new_request
+            out,_=new_request(out,"pair-tailscale",str(uuid.uuid4()),"system",{"mode":"federated"},now)
+            out["tailscale_auto_attempt"]=iid
+            return out
         if workspace.env.get("BUDGET_MANAGED")=="true":
             from clouddev.budgeting import reconcile
             synced=reconcile(out,workspace.budgets,workspace.env,now)
@@ -908,18 +927,43 @@ def step(state, workspace, now):
             workspace.ec2.stop_instances(InstanceIds=[iid])
             job["step"] = "stopping-before-backup"
     elif action == "pair-tailscale":
+        from clouddev.tailscale import PAIR_ERRORS, federated_key
         if power != "running":
+            clean_pair()
             fail("Workspace must be running for enrollment")
         else:
+            out["tailscale_auto_attempt"]=iid
+            name=f"/clouddev2/{workspace.installation}/pair/{job['id']}"
+            if (job.get("proposed") or {}).get("mode")=="federated" and not job.get("pair_key_staged"):
+                try:
+                    trust=out.get("tailscale_federation")
+                    if not trust or not getattr(workspace,"sts",None):
+                        raise ValueError("Workload federation is not configured in this deployment.")
+                    # Create once; if a previous state commit was interrupted,
+                    # do not overwrite the still-valid key.
+                    try:
+                        key=federated_key(workspace.sts,trust,workspace.installation)
+                        workspace.ssm.put_parameter(Name=name,Value=key,Type="SecureString",Overwrite=False)
+                    except Exception as exc:
+                        if getattr(exc,"response",{}).get("Error",{}).get("Code")!="ParameterAlreadyExists":
+                            raise
+                    job["pair_key_staged"]=True
+                    job["step"]="enrollment-key-prepared"
+                except ValueError as exc:
+                    fail(str(exc))
+                except Exception:
+                    fail("Could not stage a short-lived enrollment key; check the updated runner permissions.")
+                return out
             result, command = workspace.pair(iid, job["id"], job.get("pair_command"))
             job["pair_command"] = command
             job["step"] = "enrolling-private-network"
-            if result == "failed":
+            if result and result.startswith("failed"):
                 try:
-                    workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/pair/{job['id']}")
+                    workspace.ssm.delete_parameter(Name=name)
                 except Exception:
                     pass
-                fail("Enrollment failed; verify key, HTTPS and tailnet policy; revoke unused key")
+                code=result.partition(":")[2]
+                fail(PAIR_ERRORS.get(code,"Enrollment failed; if the machine is connected, retry without a key. Check tag, HTTPS and tailnet policy."))
             elif result:
                 out["tailnet_dns"] = result
                 done("Private connections enabled")

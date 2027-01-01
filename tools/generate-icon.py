@@ -36,8 +36,8 @@ d.rounded_rectangle((500,638,620,658),radius=10,fill=mint)
 
 def uri(size):
     out=io.BytesIO()
-    icon=image.resize((size,size),Image.Resampling.LANCZOS).quantize(colors=48)
-    icon.save(out,format="PNG",optimize=True)
+    icon=image.resize((size,size),Image.Resampling.LANCZOS).quantize(colors=16, dither=Image.Dither.NONE)
+    icon.save(out,format="PNG",optimize=True,bits=4)
     return "data:image/png;base64,"+base64.b64encode(out.getvalue()).decode()
 
 icons={size:uri(size) for size in (48,180,192,512)}

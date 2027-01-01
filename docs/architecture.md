@@ -14,7 +14,12 @@ ingress, initial encrypted workspace disk, separate instance profile, budget
 alerts and logs. The controller uses administrator access tokens, not AWS
 credentials. The development role does not have deployment permissions.
 Tailscale enrollment is a fixed SSM document that consumes a short-lived
-SecureString. All release files and state are private. Root bootstrap maintains
+SecureString. The controller can preview an append-only HuJSON policy update,
+apply it conditionally with the Tailscale ETag, enable DNS/HTTPS and create a
+one-use enrollment key. The administrative token is request-only. Optional
+workload identity trusts only the lifecycle worker role and its exact audience;
+its short-lived exchange token can create tagged auth keys, not edit policy.
+All staged enrollment keys, release files and state are private. Root bootstrap maintains
 a secondary runtime check; the durable UTC-month management meter persists
 through compute deletion.
 
