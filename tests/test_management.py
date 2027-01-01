@@ -224,6 +224,14 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(p["AuthorizationType"],"JWT")
         self.assertLess(len(json.dumps(self.template).encode()),1024*1024)
 
+    def test_build_gzip_header_is_platform_neutral(self):
+        import gzip
+        value={"example":"installer contents"}
+        packed=base64.b64decode(self.builder.pack_json(value))
+        self.assertEqual(packed[:10],bytes.fromhex("1f8b08000000000002ff"))
+        self.assertEqual(json.loads(gzip.decompress(packed)),value)
+        self.assertEqual(self.builder.pack_json(value),self.builder.pack_json(value))
+
     def test_committed_installer_matches_source(self):
         expected=json.dumps(self.builder.template(),sort_keys=True,separators=(",",":")).encode()
         self.assertEqual((ROOT/"installer"/"clouddev2-bootstrap.json").read_bytes(),expected)

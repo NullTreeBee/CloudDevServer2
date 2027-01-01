@@ -3,6 +3,7 @@
 import base64
 import gzip
 import hashlib
+import io
 import json
 import sys
 from pathlib import Path
@@ -43,11 +44,23 @@ def role(service, statements, managed=None):
     return resource("AWS::IAM::Role", props)
 
 
+def pack_json(value):
+    """Use a platform-independent gzip header (mtime=0, OS=255).
+
+    gzip.compress(mtime=0) emitted zlib's OS byte on Python 3.11–3.12,
+    while newer Python uses 255. GzipFile gives the same header on both.
+    """
+    output=io.BytesIO()
+    with gzip.GzipFile(fileobj=output,mode="wb",mtime=0) as stream:
+        stream.write(json.dumps(value).encode())
+    return base64.b64encode(output.getvalue()).decode()
+
+
 def bundle(modules, entry, extras=None):
     """Only build-time repository sources. No dynamic loading of untrusted code."""
     sources = {name: (ROOT / "clouddev" / (name + ".py")).read_text() for name in modules}
-    payload = base64.b64encode(gzip.compress(json.dumps(sources).encode(), mtime=0)).decode()
-    constants = base64.b64encode(gzip.compress(json.dumps(extras or {}).encode(), mtime=0)).decode()
+    payload = pack_json(sources)
+    constants = pack_json(extras or {})
     return (
         "import base64,gzip,json,sys,types\n"
         f"_sources=json.loads(gzip.decompress(base64.b64decode({payload!r})))\n"
@@ -197,7 +210,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     hub_files={name:(ROOT/"hub"/name).read_text() for name in ("server.py","gitops.py","agents.py","previews.py","github_login.py","index.html","style.css","app.js")}
     hub_files["files.py"]=(ROOT/"cloud-init"/"files.py").read_text()
     hub_files["features.py"]=feature_source
-    hub_bundle=base64.b64encode(gzip.compress(json.dumps(hub_files).encode(),mtime=0)).decode()
+    hub_bundle=pack_json(hub_files)
     hub_source=base64.b64encode(("HUB_BUNDLE="+repr(hub_bundle)+"\n"+feature_source+"\n"+feature_runtime+"\n"+(ROOT/"cloud-init"/"hub_setup.py").read_text()).encode()).decode()
     r["HubDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Install the fixed versioned private development hub",
