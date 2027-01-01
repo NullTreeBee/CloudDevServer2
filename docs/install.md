@@ -24,7 +24,7 @@ an explicit spending limit and authorization. It does not modify V1.
 5. Review all IAM capabilities, resource creation and estimated costs before
    submitting. This creates persistent billable EBS storage, a DynamoDB table,
    small private release staging bucket and other serverless services even before creating EC2.
-   AWS Budgets emails are alerts, not hard spending caps.
+   Budget monitoring is reviewed in the controller; the stack itself no longer creates account-wide AWS budgets.
 6. Wait for CREATE_COMPLETE. Open Outputs → ControllerURL. Complete the Cognito
    invitation, temporary password change and authenticator-app MFA enrollment.
    Safari → Share → Add to Home Screen. No AWS keys or passwords are entered
@@ -33,8 +33,8 @@ an explicit spending limit and authorization. It does not modify V1.
 ## Workspace
 
 On Overview, select **Continue setup**. Review the saved compute, storage,
-runtime limits, budget alert and optional features. Edit workspace settings or
-features if needed, review and approve any changes, and return to Workspace
+runtime limits, budget alert scope and optional features. Edit workspace settings,
+budget alerts or features if needed, review and approve any changes, and return to Workspace
 setup. See [Settings and cost-conscious operation](settings-and-costs.md).
 Select **Review installation**, then **Approve plan** to create and start EC2.
 Installation progress and emergency stop are available during setup, and the
@@ -67,9 +67,9 @@ service activity and root/workspace disk utilisation. GitHub CLI is installed on
 optional and unrelated to provisioning.
 
 This build supports instance-type, budget and grow-only workspace sizing
-changes while stopped. Some bootstrap-time settings need compute teardown
+changes while stopped (budget alerts can also be changed while running). Some bootstrap-time settings need compute teardown
 followed by a fresh install. The monthly runtime ledger survives compute
-destruction. Budgets and AWS telemetry may be delayed.
+destruction. Budgets and AWS telemetry may be delayed. See the [billing setup and migration guide](settings-and-costs.md#workspace-budget-monitoring) for tag activation and shared-account operation.
 
 ## Mobile development
 
@@ -92,7 +92,7 @@ If a runner fails, view its job/status and the separate V2 CloudWatch logs.
 Do not delete V1 resources or retry an ambiguous installation by hand. The
 built-in controller is always available at `/recovery` for rollback of a
 bad UI release or rollback of a prior backend Lambda version. The recovery API is separate from the updatable API alias. Full removal of the management stack and retained
-resources is deliberately a separate AWS console recovery action.
+resources is deliberately a separate AWS console recovery action. Before deleting the management stack, disable budget monitoring and wait for the controller to confirm removal of its two alerts. If the stack is already gone, delete only the two precisely named installation budgets described in the billing guide.
 
 ## Codex from a phone
 
@@ -172,8 +172,7 @@ cooldown. These are local request limits, not agent task counts, precise
 provider quotas or hard spending caps. The controller refreshes gateway
 usage while the workspace is running. Token totals are based on reported
 usage, may omit requests without usage fields, and local history can be lost
-on compute replacement. AWS Budgets are account-level alerts; external
-providers bill separately. Configure their own provider-side limits as well.
+on compute replacement. AWS Budgets default to installation-tagged cost alerts, not hard caps; external providers bill separately. Configure their own provider-side limits as well.
 No automatic cross-provider fallback is enabled.
 
 ## Software and infrastructure releases
@@ -273,7 +272,7 @@ prevents arbitrary account-wide changes by controller or coding agents.
 - Install, verify exact AMI/instance profile/tag, encrypted disk, no inbound
   security group rule, IMDS restrictions, unprivileged dev, SSM health and
   Tailscale private links. Check both web tools and SSH from the phone.
-- Confirm budgets, Gemini and Bedrock model discovery, real streaming tool calls, credential isolation, rate limiting and UTC runtime/session stop.
+- Confirm approved scoped budget creation, activation of resource/IAM billing tags, attribution of actual EC2 and Bedrock usage, independently billed unrelated workloads, opt-in billing-account scope, confirmed disabling and tag-filter failure behavior. Confirm Gemini and Bedrock model discovery, real streaming tool calls, credential isolation, rate limiting and UTC runtime/session stop.
 - Test snapshot, compute destroy, reinstall, restore, original-volume retention.
 - Test immutable release download for each component, rejection of tampered packages, candidate health and rollback from the recovery API; test actual upstream tool archives.
 - Test the private Hub, Codex sandbox and device login, GitHub device flow, parallel worktrees, review and approvals, HTTP/WebSocket previews, SNS and idle recheck.

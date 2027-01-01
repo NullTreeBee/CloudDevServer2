@@ -26,7 +26,7 @@ prices and tax before deployment in the [AWS Pricing Calculator](https://calcula
 | Cognito user pool, client, admin membership, domain | One active native user, authenticator MFA, no SMS | Usually $0 within applicable MAU allowance |
 | SSM Run Command, documents, Standard encrypted parameters | EC2, modest command and parameter usage | Usually $0; ordinary encryption operations may be metered |
 | SNS completion emails | Optional, low volume | ~$0 |
-| Total and Bedrock budgets | Monitoring alerts | $0 |
+| Optional total and Bedrock budgets | Installation-tagged monitoring alerts; account-wide opt-in only, no actions or paid reports | $0 |
 | IAM, VPC, subnet, routing, Internet gateway, security group | No NAT, VPC endpoint or paid network attachment | $0 standing charge |
 | Release KMS signing key | Not needed (immutable GitHub release checks) | $0 for a fresh V2 |
 

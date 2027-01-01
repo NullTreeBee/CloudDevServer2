@@ -53,7 +53,7 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
   const box=element("div","","job");box.append(element("h3",actions[job.action]||job.action),element("p",job.status+" · "+job.step));
@@ -66,7 +66,12 @@ function renderJob(job,controls){
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
     }else if(details)box.append(element("div",details,"changes"));
     if(["delete-backup","delete-retained-volume"].includes(job.action))box.append(element("p","Permanent deletion. Verify the resource ID; this cannot be undone."));
-    if(job.action==="install")box.append(element("p","Creates and starts "+job.plan.current.instance_type+" with "+job.plan.current.root_gb+" GiB system storage and the persistent workspace disk. Compute charges begin when EC2 starts; budget alerts are not hard spending caps."));
+    if(job.action==="install"){
+      const scope=job.plan.current.budget_scope||"workspace";
+      box.append(element("p","Creates and starts "+job.plan.current.instance_type+" with "+job.plan.current.root_gb+" GiB system storage and the persistent workspace disk. Compute charges begin when EC2 starts."));
+      box.append(element("p",scope==="off"?"Budget monitoring is disabled.":"Also authorizes "+(scope==="account"?"billing-account-wide":"workspace-tagged")+" alerts at $"+job.plan.current.monthly_budget_usd+"/month and $"+job.plan.current.ergo_monthly_budget_usd+"/month for Bedrock. Alerts are not spending caps. AWS Budgets may enable Cost Explorer on the billing account."));
+    }
+    if(job.action==="configure-budget")box.append(element("p",job.plan.proposed.budget_scope==="account"?"This explicitly includes all workloads in the AWS billing account, including linked accounts when this is the payer. Alerts only; no automatic AWS Budget Actions.":job.plan.proposed.budget_scope==="off"?"Removes only this installation’s two budget alerts. Runtime and AI request limits remain active.":"Filters costs to this installation’s billing tags. Unattributed charges may be missed; alerts are not caps. AWS Budgets may enable Cost Explorer on the billing account."));
     if(job.action==="configure-features")box.append(element("p","This retains your data. Save open work and stop active Docker containers first: changing service settings may close editor connections. Stop active Hub agents, previews and Git operations before applying. A stopped workspace applies the policy on next start."));
     if(job.action==="install-hub")box.append(element("p","Installs the bundled, private workspace hub. Stop active agents and previews first. Files remains available if setup fails."));
     if(job.action==="install-codex")box.append(element("p","Install the pinned, checksum-verified Codex CLI in your persistent developer home. Existing verified versions and ongoing tools are retained."));
@@ -106,9 +111,8 @@ const fields=[
  ["Runtime and idle safety","max_session_hours","Session limit (hours)","number",1,24],["Runtime and idle safety","monthly_runtime_hours","Monthly runtime (hours)","number",1,60],
  ["Runtime and idle safety","idle_minutes","Idle stop (minutes; 0 disables, minimum 15)","number",0,240],
  ["Runtime and idle safety","diagnostic_interval_minutes","Automatic diagnostics (minutes; 0 = manual unless idle/notifications require checks)","number",0,120],
- ["Budgets and pricing","monthly_budget_usd","Monthly budget alert (USD)","number",1,100000],["Budgets and pricing","ergo_monthly_budget_usd","Bedrock alert (USD)","number",1,100000],
- ["Budgets and pricing","gp3_monthly_mills_per_gib","gp3 storage price override (USD per GiB-month × 1000; 0 = AWS list price)","number",0,10000],
- ["Budgets and pricing","hourly_compute_cents","EC2 hourly price override in US cents (0 = AWS list price)","number",0,100000],
+ ["Pricing","gp3_monthly_mills_per_gib","gp3 storage price override (USD per GiB-month × 1000; 0 = AWS list price)","number",0,10000],
+ ["Pricing","hourly_compute_cents","EC2 hourly price override in US cents (0 = AWS list price)","number",0,100000],
  ["Backups and alerts","backup_interval_hours","Scheduled backup interval (hours; 0 disables, min 24)","number",0,168],["Backups and alerts","backup_limit","Pause scheduled backups after this many recorded snapshots","number",1,30],
  ["Backups and alerts","notify_agent_completion","Email for Codex turn completion","checkbox"],
  ["Installation","region","AWS region (fixed for this installation)","text"],
@@ -162,7 +166,55 @@ function connectionRows(){
   for(const [label,port,path,key] of [["OpenCode",8446,"/","opencode"],["VS Code",8445,"/","vscode"],["Files",8447,"/","files"],["Development Hub",8447,"/hub","hub"],...[0,1,2,3].map(i=>["Preview "+(i+1),8448+i,"/","previews"])])rows.push([label,dns?"https://"+dns+":"+port+path:null,f[key],key]);
   return rows;
 }
-let infraRendered=null,lastUsage=null;
+let infraRendered=null,lastUsage=null,budgetRendered=null,budgetSyncRendered=null;
+function savedBudget(){
+  return {budget_scope:state.config.budget_scope||"workspace",monthly_budget_usd:state.config.monthly_budget_usd,ergo_monthly_budget_usd:state.config.ergo_monthly_budget_usd};
+}
+function verifiedBudgetUsage(){
+  const saved=savedBudget(),reported=lastUsage?.settings;
+  return reported&&Object.keys(saved).every(k=>saved[k]===reported[k])&&lastUsage.scope===saved.budget_scope?lastUsage:null;
+}
+function budgetStatus(){
+  const saved=savedBudget(),reported=verifiedBudgetUsage();
+  if(lastUsage&&!lastUsage.scope)return "Management stack update required for scoped budgets.";
+  if(reported?.status==="upgrade-required")return "Management stack update required for scoped budgets.";
+  if(reported?.status==="review-required")return "Review budget changes to enable scoped alerts.";
+  if(reported?.status==="error")return "Billing sync or reporting unavailable. Check activated billing tags and access, then review settings to retry.";
+  if(reported?.status==="pending")return saved.budget_scope==="off"?"Removing managed alerts.":"Synchronizing managed alerts.";
+  const sync=state.budget_sync;
+  if(!sync?.settings||!Object.keys(saved).every(k=>saved[k]===sync.settings[k]))return "Budget preferences pending synchronization.";
+  if(sync.status==="review-required")return "Review budget changes to enable scoped alerts.";
+  if(sync.status==="error")return "One or more budget alerts could not be verified. Check billing tags/access and retry.";
+  if(sync.status==="pending")return saved.budget_scope==="off"?"Removing managed alerts.":"Synchronizing managed alerts.";
+  if(sync.status==="ready")return saved.budget_scope==="off"?"Managed alerts removed.":"Alert configuration verified; billing data may lag.";
+  return "Budget preferences pending synchronization.";
+}
+function renderBudget(){
+  const saved=savedBudget(),signature=JSON.stringify(saved),form=$("budget-form"),syncSignature=JSON.stringify(state.budget_sync||null);
+  if(budgetSyncRendered!==syncSignature){budgetSyncRendered=syncSignature;lastUsage=null;usageAt=0;}
+  if(budgetRendered!==signature){
+    budgetRendered=signature;
+    if(lastUsage&&!verifiedBudgetUsage()){lastUsage=null;usageAt=0;}
+    for(const [name,value] of Object.entries(saved))form.elements.namedItem(name).value=value;
+  }
+  const help=()=>{const value=form.elements.namedItem("budget_scope").value;
+    $("budget-scope-help").textContent=value==="workspace"?"Track only charges attributed to this installation's billing tags.":value==="account"?"Includes all workloads in this billing account (including linked accounts for a payer). Explicit opt-in; alerts only.":"Remove this installation’s budget alerts. Runtime safety and AI request allowances stay active.";
+    for(const name of ["monthly_budget_usd","ergo_monthly_budget_usd"])form.elements.namedItem(name).disabled=value==="off";
+    $("budget-tag-help").hidden=value!=="workspace";
+  };
+  form.elements.namedItem("budget_scope").onchange=help;help();
+  form.onsubmit=e=>{e.preventDefault();const scope=form.elements.namedItem("budget_scope").value;
+    const proposed=scope==="off"?{...savedBudget(),budget_scope:scope}:{budget_scope:scope,monthly_budget_usd:Number(form.elements.namedItem("monthly_budget_usd").value),ergo_monthly_budget_usd:Number(form.elements.namedItem("ergo_monthly_budget_usd").value)};
+    if(proposed.ergo_monthly_budget_usd>proposed.monthly_budget_usd){notice("Bedrock alert must fit inside the total alert.");return;}
+    submitJob("configure-budget",proposed);
+  };
+  form.querySelector("button").disabled=busy||!!state.stop_requested||state.jobs.some(j=>!terminal.has(j.status));
+  $("budget-sync-status").textContent=budgetStatus();
+  $("budget-label").textContent=saved.budget_scope==="account"?"Billing account alert":saved.budget_scope==="off"?"Budget monitoring":"Workspace budget alert";
+  $("budget").textContent=saved.budget_scope==="off"?"Off":"$"+saved.monthly_budget_usd;
+  const actual=verifiedBudgetUsage()?.costs?.total?.actual;
+  $("actual-spend").textContent=saved.budget_scope==="off"?budgetStatus():actual!=null?"$"+Number(actual).toFixed(2)+(saved.budget_scope==="workspace"?" attributed · incomplete possible":" account reported")+" · not a cap":budgetStatus();
+}
 function renderSettingsDirectory(){
   const rows=connectionRows();
   $("settings-urls").replaceChildren(...rows.map(([name,url,enabled,key])=>{
@@ -186,9 +238,9 @@ function renderSettingsDirectory(){
   form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,Number(v)]));if(data.api_burst<data.api_rate){notice("API burst must be at least the API rate.");return;}submitJob("configure-infrastructure",data);};
   $("settings-infra").replaceChildren(kv("Installation",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+(state.controller_release||"built-in")+" · API "+(state.backend_versions?.api||"built-in")+" · Runner "+(state.backend_versions?.runner||"built-in")+" · Hub "+(state.hub_version||"not installed")));
   const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.config.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
-  const retained=state.retained_storage_gb,actual=lastUsage?.costs?.total?.actual;
+  const retained=state.retained_storage_gb,reported=verifiedBudgetUsage(),scope=savedBudget().budget_scope,actual=reported?.costs?.total?.actual,bedrock=reported?.costs?.bedrock?.actual;
   const retainedKnown=Number.isInteger(retained)&&JSON.stringify(state.retained_storage_ids||[])===JSON.stringify([...(state.retained_volumes||[])].sort());
-  $("cost-breakdown").replaceChildren(kv("Software updates","Immutable GitHub releases; no separate signing key"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv("AWS reported spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · budget data may lag":"Not yet available"),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
+  $("cost-breakdown").replaceChildren(kv("Software updates","Immutable GitHub releases; no separate signing key"),kv("Persistent EBS storage",gb+" GiB provisioned"+(rate?" · estimated $"+(rate*gb).toFixed(2)+"/month":" · regional price not available")+" (continues while stopped)"),kv("Compute",hourly?"$"+hourly.toFixed(4)+"/hour · $"+(hourly*state.config.monthly_runtime_hours).toFixed(2)+" at the configured monthly limit":"Set an hourly override or enable cost insights"),kv("Public IPv4","$0.005/hour while assigned · about $"+(0.005*state.config.monthly_runtime_hours).toFixed(2)+" at the runtime limit"),kv("Other retained resources",(state.snapshots||[]).length+" snapshots · "+(state.retained_volumes||[]).length+" retained data volumes"+(retainedKnown?" · "+retained+" GiB"+(rate?" · estimated $"+(rate*retained).toFixed(2)+"/month for retained disks":""):"")+" (snapshots charged separately)"),kv(scope==="account"?"Billing account reported spend":"Workspace attributed spend",actual!=null?"$"+Number(actual).toFixed(2)+" this month · "+(scope==="workspace"?"may omit untagged charges":"billing data may lag"):budgetStatus()),kv(scope==="account"?"Billing account Bedrock spend":"Workspace Bedrock attributed spend",bedrock!=null?"$"+Number(bedrock).toFixed(2)+" this month · billing data may lag or be incomplete":budgetStatus()),kv("Management plane","On-demand Lambda, API Gateway, DynamoDB, S3 and logs. Actual bill depends on requests, history and account allowances."));
 }
 // Derive setup progress from the saved workspace state, not browser storage.
 // This also resumes safely after a refresh, a failed install or a compute rebuild.
@@ -221,7 +273,7 @@ function renderSetup(live,power){
   $("setup-followup").hidden=["review","installing"].includes(stage);
   $("setup-operation").hidden=!live;
   $("setup-job").replaceChildren(...(live?[renderJob(live,true)]:[]));
-  const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features"].includes(j.action));
+  const error=state.jobs.find(j=>stage==="failed"?j.action==="install":["install","configure","configure-features","configure-budget"].includes(j.action));
   $("setup-error").hidden=!(error?.status==="failed"&&["review","failed"].includes(stage));
   $("setup-error-text").textContent=error?.error||"Check Activity for the operation result.";
   const cfg=state.config,flags=featureEffective();
@@ -229,7 +281,7 @@ function renderSetup(live,power){
     ["Instance",cfg.instance_type+" · "+cfg.region],
     ["Storage",cfg.root_gb+" GiB system · "+cfg.workspace_gb+" GiB workspace"],
     ["Runtime limits",cfg.max_session_hours+"h per session · "+cfg.monthly_runtime_hours+"h/month"],
-    ["Budget alert","$"+cfg.monthly_budget_usd+" per month"]
+    ["Budget alerts",savedBudget().budget_scope==="off"?"Disabled":"$"+cfg.monthly_budget_usd+" per month · "+(savedBudget().budget_scope==="account"?"account-wide":"workspace only")]
   ];
   $("setup-config-summary").replaceChildren(...summary.map(([label,value])=>{
     const row=element("div","","setup-summary-row");row.append(element("span",label),element("strong",value));return row;
@@ -261,7 +313,7 @@ function render(){
   $("runtime").textContent=((state.runtime_seconds||0)/3600).toFixed(1)+" h";
   $("runtime-limit").textContent="of "+state.config.monthly_runtime_hours+" hours";
   $("runtime-progress").value=Math.min(100,(state.runtime_seconds||0)/(state.config.monthly_runtime_hours*36));
-  $("budget").textContent="$"+state.config.monthly_budget_usd;
+  renderBudget();
   $("active-job").replaceChildren(live?renderJob(live,true):element("p","No operation running."));
   $("history").replaceChildren(...state.jobs.map(j=>renderJob(j,false)));
   $("snapshots").replaceChildren(...(state.snapshots||[]).map(s=>{
@@ -444,10 +496,9 @@ $("rollback-infra").onclick=()=>submitJob("rollback-infrastructure");
 async function refreshUsage(){
   if(document.hidden||Date.now()-usageAt<(state?.power==="running"?300000:900000))return;
   usageAt=Date.now();try{
-    const u=await api("usage");lastUsage=u;const cost=u.costs?.total;
-    $("actual-spend").textContent=cost?.actual!=null?"$"+Number(cost.actual).toFixed(2)+" reported · not a cap":"Spend unavailable · not a cap";
-    if(state)renderSettingsDirectory();
-  }catch(e){$("actual-spend").textContent="Spend unavailable · not a cap";}
+    const u=await api("usage");lastUsage=u;
+    if(state){renderBudget();renderSettingsDirectory();}
+  }catch(e){$("actual-spend").textContent="Budget reporting unavailable · not a cap";}
 }
 async function refresh() {
   if(!token||updating)return;updating=true;
@@ -456,7 +507,7 @@ async function refresh() {
   finally{updating=false;}
 }
 async function mutate(path,data){if(busy)return;busy=true;try{await api(path,data);notice("Request accepted. Updates continue even if you close this app.");await refresh();if(["jobs","providers","catalog-release"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
-  showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features"].includes(data.action))?"setup":"overview");
+  showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget"].includes(data.action))?"setup":"overview");
 }}catch(e){notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);}}finally{busy=false;if(state)render();}}
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
 document.querySelectorAll("[data-action]").forEach(b=>b.onclick=()=>submitJob(b.dataset.action));

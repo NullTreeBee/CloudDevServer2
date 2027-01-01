@@ -66,7 +66,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if method == "GET" and path == "/api/usage":
             if metrics is None:
                 return error_response(503, {"error":"Usage service unavailable"})
-            return error_response(200, metrics())
+            return error_response(200, metrics(state))
         if method != "POST":
             return error_response(404, {"error": "Not found"})
         if path == "/api/jobs":
@@ -99,11 +99,13 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             elif data.get("action") == "configure-infrastructure":
                 if set(data)!={"id","action","config"}:raise ValueError("Invalid infrastructure settings request")
                 proposed={"settings":proposed}
+            elif data.get("action") == "configure-budget":
+                if set(data)!={"id","action","config"}:raise ValueError("Invalid budget settings request")
             elif data.get("action") == "configure-features":
                 if set(data)!={"id","action","config"}:raise ValueError("Invalid feature settings request")
             elif proposed is not None:
                 if data.get("action")=="configure" and isinstance(proposed,dict):
-                    proposed={**{k:state["config"][k] for k in ("diagnostic_interval_minutes","gp3_monthly_mills_per_gib") if k in state["config"]},**proposed}
+                    proposed={**{k:state["config"][k] for k in ("diagnostic_interval_minutes","gp3_monthly_mills_per_gib","budget_scope","monthly_budget_usd","ergo_monthly_budget_usd") if k in state["config"]},**proposed}
                 proposed = WorkspaceConfig.from_dict(proposed).to_dict()
                 if proposed["region"] != region or proposed["bedrock_region"] != region:
                     raise ValueError("This installation supports its own AWS region only")

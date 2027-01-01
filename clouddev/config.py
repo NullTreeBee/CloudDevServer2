@@ -21,6 +21,7 @@ class WorkspaceConfig:
     workspace_gb: int = 40
     max_session_hours: int = 2
     monthly_runtime_hours: int = 60
+    budget_scope: str = "workspace"
     monthly_budget_usd: int = 25
     enable_ergo: bool = False
     bedrock_region: str = "eu-west-2"
@@ -47,6 +48,8 @@ class WorkspaceConfig:
         whole("monthly_runtime_hours", self.monthly_runtime_hours, 1, 60)
         if self.max_session_hours > self.monthly_runtime_hours:
             raise ValueError("Session limit must not exceed monthly runtime allowance")
+        if self.budget_scope not in ("workspace", "account", "off"):
+            raise ValueError("Invalid budget scope")
         whole("monthly_budget_usd", self.monthly_budget_usd, 1, 100000)
         whole("ergo_monthly_budget_usd", self.ergo_monthly_budget_usd, 1, 100000)
         if self.ergo_monthly_budget_usd > self.monthly_budget_usd:

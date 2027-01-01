@@ -16,6 +16,17 @@ def default_state(env):
     return state
 
 
+def budget_client(boto3):
+    # AWS Budgets is a billing-plane endpoint, independent of the EC2 region.
+    from botocore.config import Config
+    try:
+        return boto3.client("budgets",region_name="us-east-1",config=Config(connect_timeout=2,read_timeout=4,retries={"total_max_attempts":1}))
+    except Exception:
+        # A billing client failure is handled by the billing reconciliation,
+        # never by the independent workspace lifecycle or stop guard.
+        return None
+
+
 def api_handler(event, context):
     if event=={"clouddev2_health":1}:
         return {"clouddev2_health":1,"component":"api"}
@@ -29,7 +40,7 @@ def api_handler(event, context):
     from clouddev.releases import from_env
     releases = from_env(boto3,env,github=True)
     from clouddev.usage import usage
-    metrics = lambda: usage(None, boto3.client("budgets"), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc))
+    metrics = lambda state: usage(budget_client(boto3), env["ACCOUNT"], env["INSTALLATION"], datetime.now(timezone.utc), state, env.get("BUDGET_MANAGED")=="true")
     return route(event, store, default_state(env), env["CLIENT_ID"],
                  datetime.now(timezone.utc), env["AWS_REGION"], boto3.client("ssm"), env["INSTALLATION"], releases, metrics)
 
@@ -56,7 +67,7 @@ def runner_handler(event, context):
     env = os.environ
     store = DynamoStore(boto3.client("dynamodb"), env["TABLE"], env["INSTALLATION"])
     state = store.read(default_state(env))
-    workspace = Workspace(boto3.client("ec2"), boto3.client("ssm"), env, BOOTSTRAP_FILES, boto3.client("budgets"), boto3.client("sns") if env.get("AGENT_TOPIC") else None,
+    workspace = Workspace(boto3.client("ec2"), boto3.client("ssm"), env, BOOTSTRAP_FILES, budget_client(boto3), boto3.client("sns") if env.get("AGENT_TOPIC") else None,
         boto3.client("pricing",region_name="us-east-1",config=__import__("botocore.config",fromlist=["Config"]).Config(connect_timeout=2,read_timeout=3,retries={"total_max_attempts":1})) if env.get("PRICE_LOOKUP")=="true" else None)
     workspace.volume = state.get("volume_id") or env["VOLUME"]
     from clouddev.releases import from_env

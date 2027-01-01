@@ -20,7 +20,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   OpenCode, VS Code, rootless Docker, GitHub CLI and runtime controls. Optional Codex CLI setup uses a pinned, SHA-256 verified full upstream package.
 - Tailscale key enrollment, private OpenCode, VS Code, browser files and SSH
   instructions, with a guided first-run checklist and private health diagnostics. No public EC2 ingress.
-- Monthly/session runtime protection, cost alert budgets, and provider-agnostic
+- Monthly/session runtime protection, optional installation-scoped cost alerts (billing account scope is opt-in), and provider-agnostic
   AI configuration, managed token usage, and local rate controls.
 - Manual and optional scheduled backups, compute-only destruction with required completed snapshot, restore to
   a new encrypted volume, plus explicit, reviewed deletion of retained disks

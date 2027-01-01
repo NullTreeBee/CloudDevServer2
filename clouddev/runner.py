@@ -136,20 +136,6 @@ class Workspace:
         return self.ec2.create_snapshot(VolumeId=self.volume, Description="CloudDevServer2 workspace backup",
             TagSpecifications=[{"ResourceType": "snapshot", "Tags": tags}])
 
-    def change_budgets(self, previous, proposed):
-        if self.budgets is None:
-            raise ValueError("Budget adapter unavailable")
-        for suffix, key, service in (("total", "monthly_budget_usd", None),
-                                     ("ergo", "ergo_monthly_budget_usd", "Amazon Bedrock")):
-            if previous[key] == proposed[key]:
-                continue
-            budget = {"BudgetName": "clouddev2-" + self.installation + "-" + suffix,
-                      "BudgetType": "COST", "TimeUnit": "MONTHLY",
-                      "BudgetLimit": {"Amount": str(proposed[key]), "Unit": "USD"}}
-            if service:
-                budget["CostFilters"] = {"Service": [service]}
-            self.budgets.update_budget(AccountId=self.env["ACCOUNT"], NewBudget=budget)
-
     def restore(self, snapshot_id, job_id, size):
         snapshots = self.ec2.describe_snapshots(SnapshotIds=[snapshot_id], OwnerIds=["self"])["Snapshots"]
         if len(snapshots) != 1 or self.tag not in snapshots[0].get("Tags", []) or snapshots[0]["State"] != "completed":
@@ -512,6 +498,12 @@ def step(state, workspace, now):
     job = active(out)
     if job:out.pop("idle_since",None)
     if not job:
+        if workspace.env.get("BUDGET_MANAGED")=="true":
+            from clouddev.budgeting import reconcile
+            synced=reconcile(out,workspace.budgets,workspace.env,now)
+            if synced!=out.get("budget_sync"):
+                out["budget_sync"]=synced
+                return out  # keep billing calls bounded; other work resumes next tick
         out=schedule_backup(out,now)
         if not active(out) and flags["cost_insights"] and workspace.env.get("PRICE_LOOKUP")=="true":
             last=out.get("compute_price_checked_at")
@@ -604,6 +596,8 @@ def step(state, workspace, now):
                     try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/stage/{job['id']}")
                     except Exception:pass
                 return out
+        if job["action"]=="install" and workspace.env.get("BUDGET_MANAGED")=="true":
+            out["budget_approved"]=True
         job.update(status="running", step="begin")
         return out  # persist before making side effects
     action = job["action"]
@@ -764,6 +758,13 @@ def step(state, workspace, now):
         elif power in {"pending", "running"}:
             workspace.ec2.stop_instances(InstanceIds=[iid])
             job["step"] = "stopping"
+    elif action == "configure-budget":
+        from clouddev.budgeting import validate
+        out["config"]={**config,**validate(job["proposed"])}
+        out["budget_approved"]=True
+        out.pop("budget_sync",None)
+        out["config_revision"]+=1
+        done("Budget preferences saved; alert synchronization continues automatically")
     elif action == "configure":
         desired = job["proposed"]
         if desired["enable_ergo"] and workspace.env.get("ERGO_ALLOWED") != "true":
@@ -781,13 +782,16 @@ def step(state, workspace, now):
                     if not workspace.standard_credits(iid):
                         fail("Could not confirm standard CPU-credit mode; retry before starting")
                         return out
-                workspace.change_budgets(config, desired)
                 if any(desired.get(key)!=config.get(key) for key in ("hourly_compute_cents","gp3_monthly_mills_per_gib","instance_type","region")):
                     for key in ("compute_price_checked_at","compute_price_identity","compute_price_usd","storage_price_usd","compute_alternatives","sizing_samples"):
                         out.pop(key,None)
                 if desired.get("diagnostic_interval_minutes",5)!=config.get("diagnostic_interval_minutes",5):
                     out.pop("diagnostic_attempt_at",None)
                     out.pop("idle_since",None)
+                from clouddev.budgeting import settings as budget_settings
+                if budget_settings(desired)!=budget_settings(config):
+                    out["budget_approved"]=True
+                    out.pop("budget_sync",None)
                 out["config"] = desired
                 out["config_revision"] += 1
                 done("Configuration saved")

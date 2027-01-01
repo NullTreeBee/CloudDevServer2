@@ -10,10 +10,10 @@ import re
 from datetime import datetime, timezone
 
 # Actions available in the first independently deployable management plane.
-ACTIONS = frozenset({"install", "start", "stop", "configure", "configure-features", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","discover-models","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"})
+ACTIONS = frozenset({"install", "start", "stop", "configure", "configure-budget", "configure-features", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","discover-models","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"})
 MUTATIONS = frozenset(ACTIONS)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
-APPROVAL_REQUIRED = frozenset({"install", "configure", "configure-features", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","install-codex","install-hub"})
+APPROVAL_REQUIRED = frozenset({"install", "configure", "configure-budget", "configure-features", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","install-codex","install-hub"})
 
 
 def utc_now():
@@ -71,6 +71,7 @@ def new_request(state, action, job_id, actor, proposed, now):
     if action in {"start", "stop", "destroy-workspace", "backup", "pair-tailscale"} and not state["instance_id"]:
         raise ValueError("No workspace installed")
     from clouddev.features import desired, effective, validate
+    from clouddev.budgeting import settings as budget_settings
     flags = effective(desired(state))
     required = {"install-hub": "hub", "install-codex": "codex",
                 "configure-providers": "managed_ai", "discover-models": "managed_ai"}.get(action)
@@ -84,6 +85,9 @@ def new_request(state, action, job_id, actor, proposed, now):
         proposed = validate(proposed)
         if state.get("instance_id") and state.get("power") not in {"running", "stopped"}:
             raise ValueError("Wait for the workspace to start or stop")
+    elif action == "configure-budget":
+        from clouddev.budgeting import validate
+        proposed=validate(proposed)
     elif action == "configure":
         if proposed is None:
             raise ValueError("Configuration required")
@@ -172,7 +176,7 @@ def new_request(state, action, job_id, actor, proposed, now):
         job["plan"] = {
             "id": job_id, "action": action, "instance_id": state["instance_id"],
             "config_revision": state["config_revision"],
-            "current": state.get("infra",{"log_retention_days":14,"api_rate":10,"api_burst":20}) if action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"} else state.get("ai",{}) if action=="configure-providers" else desired(state) if action=="configure-features" else state["config"], "proposed": proposed,
+            "current": state.get("infra",{"log_retention_days":14,"api_rate":10,"api_burst":20}) if action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"} else state.get("ai",{}) if action=="configure-providers" else desired(state) if action=="configure-features" else budget_settings(state["config"]) if action=="configure-budget" else state["config"], "proposed": proposed,
             "data_loss": action in {"destroy-workspace","delete-backup","delete-retained-volume"}, "disruption": action in {"configure", "configure-features", "destroy-workspace","update-backend","rollback-backend","update-tool","configure-providers","install-hub"},
             "retains_workspace_volume": True,
             "may_expire_logs":action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"},

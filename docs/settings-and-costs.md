@@ -40,8 +40,7 @@ not isolation between users sharing the developer account. Disabling managed AI
 pauses the gateway; saved model entries can remain visible in OpenCode, but
 managed inference will fail until it is enabled again.
 
-SSH/SFTP, Tailscale itself, SSM, the root runtime guard, budget alerts, recovery,
-encrypted storage and backups are not switchable off here.
+SSH/SFTP, Tailscale itself, SSM, the root runtime guard, recovery, encrypted storage and backups are not switchable off here. Budget monitoring is separately configurable under Costs.
 
 Save or close active editor sessions before applying changes. The root task
 refuses disruptive Hub changes if the heartbeat is unknown or reports agents,
@@ -58,6 +57,80 @@ The controller verifies the hash returned by a fixed SSM document; it never
 sends arbitrary shell commands. Only the known private tool services and
 Tailscale ports can be changed. Re-pairing and Hub updates respect the root-owned
 policy. If Tailscale is not enrolled, pairing will apply the saved policy.
+
+## Workspace budget monitoring
+
+Open **Settings → Costs → Budget alerts**. Scope is independent of EC2 power:
+
+- **Only this workspace (default):** two monthly alerts, $25 total and $8 Bedrock
+  by default, for billing line items attributed to this installation's unique
+  `CloudDevServer2` tag. The Bedrock budget is a subset of the total budget.
+- **Disabled:** removes only the two managed budget resources, not other AWS
+  budgets or any workspace resources. Runtime and managed AI limits still work.
+- **AWS billing account:** explicitly opt in to unfiltered billing-account costs
+  (and all Bedrock costs); a management/payer account can include linked members.
+  This is not a linked-account-specific budget.
+
+Save and approve the plan. It is safe to change scope or limit while compute is
+running. Setup installation approval also authorizes the selected budget
+preferences; merely deploying the management stack does not create budgets.
+The lifecycle worker reconciles the two named alert-only budgets on idle ticks;
+check the status for pending, verified or unavailable. It retries billing failures
+independently of the EC2 lifecycle and never falls back to account-wide filters.
+No Budget Actions, automatic IAM/SCP restrictions or account-level resources
+are modified. Notifications are sent to the installation invitation email at
+80% and 100%. AWS Budgets may enable Cost Explorer if it is the account's first
+budget; budget/tag configuration is not a spending limit. Do not attach your own
+Budget Actions to these two app-owned alert resources.
+
+**One-time billing setup:** From AWS Billing and Cost Management, open
+**Cost allocation tags**. In a standalone account or the Organizations
+management/payer account, activate the resource tag `CloudDevServer2`.
+Also activate the IAM principal tag `CloudDevServer2` once it appears. The
+instance role is tagged automatically; AWS documents IAM-principal cost
+attribution for Bedrock Runtime Chat Completions, so no per-model application
+inference profiles are required. For externally created and compatible
+application inference profiles, an identical resource tag can attribute their
+costs too; the app does not create, tag, or delete other profiles.
+
+The scope uses an OR expression for the resource and IAM principal tags, so
+a line item with both tags is not counted twice. Bedrock adds a service filter.
+The IAM principal tag may appear only after an initial Bedrock API call.
+The account owner should allow billing activation/data propagation time.
+The app deliberately lacks permissions to activate account-wide billing tags,
+read arbitrary Cost Explorer data, or control other budgets. Member accounts
+may need their payer administrator to activate tags. Reports include only
+attributed billing data: some services, previous usage, shared charges, tax,
+discounts, direct provider accounts and unactivated tags can be omitted.
+A zero attributed value is not proof of a zero bill. The exact combined
+AWS Budgets filter and live billing attribution still require live validation.
+If AWS rejects the filter, the controller reports it unavailable (rather
+than automatically widening the scope).
+
+**Existing V2 installations:** update the reviewed CloudFormation template in
+place using the new release installer file (no stack deletion). IAM, tags and
+the legacy CloudFormation-managed account-wide budgets change, so ordinary
+controller-only updates cannot perform this migration. Wait for
+`UPDATE_COMPLETE`; CloudFormation removes the previous
+`clouddev2-<id>-total` and `clouddev2-<id>-ergo` resources. If a custom
+controller release was active, update it to the matching release from
+Maintenance. Review and approve budget settings once after the upgrade; the
+worker creates only `clouddev2-<id>-cost-total` and
+`clouddev2-<id>-cost-bedrock` using the same installation ID. The names are
+distinct so CloudFormation cannot delete the replacement budgets during the
+migration. If the update is rolled back, inspect the two legacy and two new
+names rather than touching another workload's budgets. No workspace rebuild
+or signup is required.
+
+**Full stack removal:** use Disabled and wait for the managed alerts to be
+removed before deleting the CloudFormation stack. The worker-managed budgets
+are not CloudFormation resources, so otherwise they could remain after stack
+deletion. If necessary, remove only those two exact `-cost-total` /
+`-cost-bedrock` budget names in AWS Billing. Never delete unrelated budgets.
+
+AWS documentation: [budget filters](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-create-filters.html),
+[activation of resource cost allocation tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html),
+[Bedrock IAM principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html).
 
 ## Costs
 
@@ -102,8 +175,8 @@ Practical ways to save:
 The management controller polls every 10 seconds during a job, 30 seconds
 while running and 60 seconds while stopped, and suspends automatic polling
 when the page is hidden. Returning to the app refreshes immediately. AWS
-budget readings are refreshed at most every five minutes while running and
-every fifteen minutes while stopped. When cost and usage displays are disabled
+budget readings are refreshed every five minutes while running and
+every fifteen minutes while stopped (sooner when budget settings or reconciliation status change). When cost and usage displays are disabled
 and no Hub idle/notification policy needs prompt diagnostics, passive diagnostics
 are reduced to fifteen minutes. The safety and lifecycle worker still runs
 every minute. Inactive update checks no longer use a separate scheduled worker;

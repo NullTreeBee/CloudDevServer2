@@ -20,7 +20,7 @@ const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],conf
 const ctx=vm.createContext({state,config:{installation:"test",authOrigin:"https://auth.example"},$,element:(tag,text)=>new Node(tag,text),
  document:{createElement:tag=>new Node(tag),querySelectorAll:selector=>selector==="[data-setup-return]"?[$("back-to-setup")]:[]},notice:()=>{},busy:false,
  showPage:id=>pages.push(id),openSettings:id=>pages.push(id),mutate:(path,data)=>requests.push({path,data}),
- location:{origin:"https://controller.example"},submitJob:(action,config)=>submitted.push({action,config})});
+ usageAt:0,location:{origin:"https://controller.example"},submitJob:(action,config)=>submitted.push({action,config})});
 const start=source.indexOf("const features =");
 const end=source.indexOf("function render(){",start);
 assert.ok(start>=0&&end>start);
@@ -110,3 +110,33 @@ assert.equal($("setup-error").hidden,false);
 assert.equal($("setup-error-text").textContent,"Configuration was not saved");
 state.jobs=[];state.stop_requested={};setup();assert.equal($("setup-install").disabled,true);
 console.log("Workspace setup DOM contract passed (simulated DOM, no browser)");
+
+// Budget controls are independent of server power.
+const budgetForm=$("budget-form");
+for(const name of ["budget_scope","monthly_budget_usd","ergo_monthly_budget_usd"]){const n=new Node("input");n.name=name;budgetForm.append(n);}
+budgetForm.append(new Node("button"));
+state.instance_id="i-test";state.power="running";state.jobs=[];delete state.stop_requested;
+delete state.config.budget_scope;
+vm.runInContext("renderBudget()",ctx);
+assert.equal(budgetForm.elements.namedItem("budget_scope").value,"workspace");
+assert.equal(budgetForm.querySelector("button").disabled,false);
+assert.equal($("budget-label").textContent,"Workspace budget alert");
+vm.runInContext('lastUsage={costs:{total:{actual:"999"}}};renderBudget()',ctx);
+assert.ok($("actual-spend").textContent.includes("stack update"));
+assert.ok(!$("actual-spend").textContent.includes("999"));
+budgetForm.elements.namedItem("budget_scope").value="account";
+budgetForm.elements.namedItem("budget_scope").onchange();
+assert.ok($("budget-scope-help").textContent.includes("Explicit opt-in"));
+budgetForm.onsubmit({preventDefault(){}});
+assert.equal(submitted.at(-1).action,"configure-budget");
+assert.equal(submitted.at(-1).config.budget_scope,"account");
+budgetForm.elements.namedItem("budget_scope").value="off";
+budgetForm.elements.namedItem("budget_scope").onchange();
+assert.equal(budgetForm.elements.namedItem("monthly_budget_usd").disabled,true);
+budgetForm.onsubmit({preventDefault(){}});
+assert.equal(submitted.at(-1).config.budget_scope,"off");
+state.config.budget_scope="off";state.budget_sync={settings:{budget_scope:"off",monthly_budget_usd:25,ergo_monthly_budget_usd:8},status:"ready"};
+vm.runInContext("renderBudget()",ctx);
+assert.equal($("budget").textContent,"Off");
+assert.equal($("actual-spend").textContent,"Managed alerts removed.");
+console.log("Budget settings DOM contract passed (simulated DOM, no browser)");

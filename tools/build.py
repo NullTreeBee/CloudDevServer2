@@ -145,16 +145,17 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     r["InstanceRole"]=role("ec2.amazonaws.com",iff("BedrockAllowed",bedrock_statements+instance_constraints,
         [{"Effect":"Deny","Action":["bedrock:*","bedrock-mantle:*"],"Resource":"*"}]+instance_constraints),
         [sub("arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore")])
+    r["InstanceRole"]["Properties"]["Tags"] = common_tags
     r["InstanceProfile"] = resource("AWS::IAM::InstanceProfile", {"Roles": [ref("InstanceRole")]})
     # API and auth are independent of the development host.
-    r["HttpApi"] = resource("AWS::ApiGatewayV2::Api", {"Name": sub("clouddev2-${InstallationId}"), "ProtocolType": "HTTP"})
+    r["HttpApi"] = resource("AWS::ApiGatewayV2::Api", {"Name": sub("clouddev2-${InstallationId}"), "ProtocolType": "HTTP", "Tags": {"CloudDevServer2":ref("InstallationId")}})
     origin = sub("https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}")
     callback = sub("https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/")
     recovery_callback = sub("https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/recovery")
     domain = sub("clouddev2-${AWS::AccountId}-${InstallationId}")
     auth_origin = sub("https://clouddev2-${AWS::AccountId}-${InstallationId}.auth.${AWS::Region}.amazoncognito.com")
     r["Pool"] = resource("AWS::Cognito::UserPool", {
-        "UserPoolName": sub("clouddev2-${InstallationId}"), "UsernameAttributes": ["email"], "AutoVerifiedAttributes": ["email"],
+        "UserPoolName": sub("clouddev2-${InstallationId}"), "UserPoolTags":{"CloudDevServer2":ref("InstallationId")}, "UsernameAttributes": ["email"], "AutoVerifiedAttributes": ["email"],
         "AdminCreateUserConfig": {"AllowAdminCreateUserOnly": True},
         "MfaConfiguration": "ON", "EnabledMfas": ["SOFTWARE_TOKEN_MFA"],
         "Policies": {"PasswordPolicy": {"MinimumLength": 12, "RequireLowercase": True, "RequireUppercase": True,
@@ -176,14 +177,6 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     r["Authorizer"] = resource("AWS::ApiGatewayV2::Authorizer", {"ApiId": ref("HttpApi"), "Name": "CognitoAccess",
         "AuthorizerType": "JWT", "IdentitySource": ["$request.header.Authorization"],
         "JwtConfiguration": {"Audience": [ref("Client")], "Issuer": sub("https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}")}})
-    for name, amount, filter_service in (("Total", "25", None), ("Ergo", "8", "Amazon Bedrock")):
-        budget = {"BudgetName": sub("clouddev2-${InstallationId}-" + name.lower()), "BudgetType": "COST",
-                  "TimeUnit": "MONTHLY", "BudgetLimit": {"Amount": amount, "Unit": "USD"}}
-        if filter_service: budget["CostFilters"] = {"Service": [filter_service]}
-        r[name+"Budget"] = resource("AWS::Budgets::Budget", {"Budget": budget, "NotificationsWithSubscribers": [
-            {"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN",
-                "Threshold": percent, "ThresholdType": "PERCENTAGE"},
-             "Subscribers": [{"SubscriptionType": "EMAIL", "Address": ref("AdminEmail")}]} for percent in (80, 100)]})
     r["HealthDocument"] = resource("AWS::SSM::Document", {"DocumentType": "Command", "DocumentFormat": "JSON",
         "Content": {"schemaVersion": "2.2", "description": "Read fixed bootstrap health flag",
             "mainSteps": [{"action": "aws:runShellScript", "name": "health", "inputs": {"runCommand": [
@@ -224,7 +217,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         "Content":{"schemaVersion":"2.2","description":"Recheck inactivity on the instance before an optional idle stop",
             "mainSteps":[{"action":"aws:runShellScript","name":"idleStop","inputs":{"timeoutSeconds":"60","runCommand":[
                 "printf %s '"+idle_source+"' | base64 -d | python3 -I -"]}}]}})
-    r["AgentNotifications"]=resource("AWS::SNS::Topic",{"Subscription":[{"Protocol":"email","Endpoint":ref("AdminEmail")}]})
+    r["AgentNotifications"]=resource("AWS::SNS::Topic",{"Subscription":[{"Protocol":"email","Endpoint":ref("AdminEmail")}],"Tags":common_tags})
     tool_source=base64.b64encode((feature_source+"\n"+(ROOT/"clouddev"/"releases.py").read_text()+"\nCODEX_SOURCE="+repr(codex_source)+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
     r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Install one verified workspace tool release",
@@ -266,12 +259,12 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")), policy(["ssm:PutParameter","ssm:DeleteParameter"], [pair_parameter,provider_stage]),
         policy("s3:PutObject",sub("${Releases.Arn}/releases/*")),
         policy(["ssm:GetParameter","ssm:PutParameter","ssm:DeleteParameter"],github_release_token),
-        policy("budgets:ViewBudget",[sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
+        policy("budgets:ViewBudget",[sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-cost-"+x) for x in ("total","bedrock")])])
     r["StaticRole"] = role("lambda.amazonaws.com", [logs("static"),
         policy("s3:GetObject",[sub("${Releases.Arn}/current.json"),sub("${Releases.Arn}/releases/*")])])
     env = {"INSTALLATION": ref("InstallationId"), "TABLE": ref("State"), "VOLUME": ref("WorkspaceDisk"),
-           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases")}
-    worker_env = {**env, "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
+           "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"), "BUDGET_MANAGED":"true"}
+    worker_env = {**env, "BUDGET_EMAIL":ref("AdminEmail"), "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
                   "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURE_DOCUMENT":ref("FeatureDocument"),"STANDARD_CREDITS":"true","IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId"),"UPDATER_FUNCTION":sub("clouddev2-${InstallationId}-updater")}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,
@@ -298,10 +291,10 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy("lambda:InvokeFunction",arn("lambda","function:clouddev2-${InstallationId}-updater")),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
         policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage]),
-        policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-"+x) for x in ("total","ergo")])])
+        policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-cost-"+x) for x in ("total","bedrock")])])
     for name in ("api", "runner", "static", "recovery", "updater"):
         r[name.title()+"Logs"] = resource("AWS::Logs::LogGroup", {
-            "LogGroupName": sub("/aws/lambda/clouddev2-${InstallationId}-"+name), "RetentionInDays": 14})
+            "LogGroupName": sub("/aws/lambda/clouddev2-${InstallationId}-"+name), "RetentionInDays": 14, "Tags":common_tags})
     assets = {}
     for file, mime in (("index.html","text/html; charset=utf-8"),("app.js","text/javascript; charset=utf-8"),
                       ("style.css","text/css; charset=utf-8"),("manifest.webmanifest","application/manifest+json"),
@@ -322,16 +315,18 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy("logs:PutRetentionPolicy",[sub("arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/clouddev2-${InstallationId}-"+name+":*") for name in ("api","runner","static","recovery","updater")]),
         policy(["apigateway:GET","apigateway:PATCH"],sub("arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/stages/$default"))])
     r["RecoveryRole"]=role("lambda.amazonaws.com",[logs("recovery")]+r["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1:])
-    r["ApiFunction"] = lambda_fn("api", bundle(["config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
+    r["ApiFunction"] = lambda_fn("api", bundle(["budgeting","config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"], ("aws_entry","api_handler")),
         "ApiRole", {**env, "CLIENT_ID": ref("Client"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
-    r["RunnerFunction"] = lambda_fn("runner", bundle(["config","providers","infrastructure","features","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
+    r["RunnerFunction"] = lambda_fn("runner", bundle(["budgeting","config","providers","infrastructure","features","state","store","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
         {"BOOTSTRAP_FILES": bootstrap}), "RunnerRole", worker_env, timeout=55, concurrency=1)
     r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets}),
         "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases")})
-    r["RecoveryFunction"]=lambda_fn("recovery",bundle(["config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
+    r["RecoveryFunction"]=lambda_fn("recovery",bundle(["budgeting","config","providers","infrastructure","features","state","store","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
         "RecoveryRole",{**env,"CLIENT_ID":ref("Client"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
-    r["UpdaterFunction"]=lambda_fn("updater",bundle(["config","providers","infrastructure","features","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
+    r["UpdaterFunction"]=lambda_fn("updater",bundle(["budgeting","config","providers","infrastructure","features","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
         "UpdaterRole",{**env,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-"),"HTTP_API":ref("HttpApi")},timeout=55,concurrency=1)
+    for name in ("Api","Runner","Static","Recovery","Updater"):
+        r[name+"Function"]["Properties"]["Tags"] = common_tags
     for name in ("Api","Runner"):
         fingerprint=hashlib.sha256(json.dumps(r[name+"Function"]["Properties"],sort_keys=True).encode()).hexdigest()
         r[name+"Version"]=resource("AWS::Lambda::Version",{"FunctionName":ref(name+"Function"),"Description":"CloudDevServer2 bundled "+fingerprint})
@@ -357,7 +352,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
             "RouteKey":method+" /api/recovery/"+path,"Target":sub("integrations/${RecoveryIntegration}"),
             "AuthorizationType":"JWT","AuthorizerId":ref("Authorizer"),"AuthorizationScopes":["openid","aws.cognito.signin.user.admin"]})
     r["Stage"] = resource("AWS::ApiGatewayV2::Stage", {"ApiId":ref("HttpApi"),"StageName":"$default","AutoDeploy":True,
-        "DefaultRouteSettings":{"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10}})
+        "DefaultRouteSettings":{"ThrottlingBurstLimit":20,"ThrottlingRateLimit":10},"Tags":{"CloudDevServer2":ref("InstallationId")}})
     r["Tick"] = resource("AWS::Events::Rule", {"ScheduleExpression":"rate(1 minute)","State":"ENABLED",
         "Targets":[{"Id":"Runner","Arn":ref("RunnerAlias"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
     r["TickInvoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction","FunctionName":ref("RunnerAlias"),
