@@ -81,6 +81,8 @@ and snapshots in AWS. Retained resources remain billable. Review and explicitly
 approve deletion of a listed backup or retained disk from Maintenance
 when you no longer need it; the active data disk cannot be selected.
 
+The installer retains data on normal stack deletion and replacement, but newly created resources are cleaned up during a failed creation rollback. For older installer versions, check for retained disks and other resources before retrying a failed stack.
+
 If a runner fails, view its job/status and the separate V2 CloudWatch logs.
 Do not delete V1 resources or retry an ambiguous installation by hand. The
 built-in controller is always available at `/recovery` for rollback of a

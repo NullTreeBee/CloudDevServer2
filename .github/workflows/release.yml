@@ -20,6 +20,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -q
           node tests/settings-contract.cjs
+          go run tests/validate_ssm_patterns.go installer/clouddev2-bootstrap.json
       - name: Build release assets
         env:
           VERSION: ${{ inputs.version }}

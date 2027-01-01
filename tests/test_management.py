@@ -12,7 +12,7 @@ from unittest.mock import Mock
 from clouddev.api import route, actor_from_event
 from clouddev.config import WorkspaceConfig
 from clouddev.state import initial_state, new_request, approve, active, meter, request_stop, schedule_backup
-from clouddev.runner import step, user_data
+from clouddev.runner import Workspace, step, user_data
 from clouddev.releases import validate_release, FILES
 from clouddev.store import DynamoStore, Conflict
 import base64
@@ -140,6 +140,16 @@ class RunnerTests(unittest.TestCase):
         s,j=new_request(s,action,ID,"admin",proposed,NOW)
         return approve(s,ID,j["plan_digest"],"admin",True,NOW)
 
+    def test_ssm_senders_reject_oversized_settings_before_dispatch(self):
+        ssm=Mock()
+        ws=Workspace(Mock(),ssm,{"INSTALLATION":"abc12345","VOLUME":"vol-0123456789abcdef",
+                                 "FEATURE_DOCUMENT":"feature","PROVIDERS_DOCUMENT":"provider"}, {})
+        with self.assertRaisesRegex(ValueError,"Feature settings size invalid"):
+            ws.apply_features("i-test",{"oversized":"x"*4096})
+        with self.assertRaisesRegex(ValueError,"Provider settings size invalid"):
+            ws.configure_providers("i-test",ID,{"oversized":"x"*32768})
+        ssm.send_command.assert_not_called()
+
     def test_install_persists_running_before_launch_and_waits_for_health(self):
         ws=self.workspace();s=self.approved(state(),"install")
         s=step(s,ws,NOW);ws.launch.assert_not_called()
@@ -214,7 +224,9 @@ class BuildTests(unittest.TestCase):
         r=self.template["Resources"]
         self.assertNotIn("SecurityGroupIngress",r["SecurityGroup"]["Properties"])
         self.assertTrue(r["WorkspaceDisk"]["Properties"]["Encrypted"])
-        self.assertEqual(r["WorkspaceDisk"]["DeletionPolicy"],"Retain")
+        for name in ("WorkspaceDisk","State","Releases","Pool","AdminUser"):
+            self.assertEqual(r[name]["DeletionPolicy"],"RetainExceptOnCreate")
+            self.assertEqual(r[name]["UpdateReplacePolicy"],"Retain")
         self.assertTrue(r["Pool"]["Properties"]["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"])
         self.assertEqual(r["Pool"]["Properties"]["MfaConfiguration"],"ON")
         self.assertEqual(r["RunnerFunction"]["Properties"]["ReservedConcurrentExecutions"],1)
@@ -223,6 +235,30 @@ class BuildTests(unittest.TestCase):
             if resource["Type"]=="AWS::ApiGatewayV2::Route" and "/api/" in p["RouteKey"]:
                 self.assertEqual(p["AuthorizationType"],"JWT")
         self.assertLess(len(json.dumps(self.template).encode()),1024*1024)
+
+    def test_ssm_document_parameter_validation_and_size(self):
+        import re
+        resources=self.template["Resources"]
+        for name,res in resources.items():
+            if res["Type"]!="AWS::SSM::Document":continue
+            doc=res["Properties"]["Content"]
+            self.assertLess(len(json.dumps(doc,separators=(",",":")).encode()),65536,name)
+            for param,definition in doc.get("parameters",{}).items():
+                pattern=definition["allowedPattern"]
+                self.assertTrue(pattern.startswith("^") and pattern.endswith("$"),(name,param))
+                re.compile(pattern)
+                # Go RE2 rejects counting forms with a minimum or maximum >1000;
+                # release CI also compiles the patterns using Go's regexp itself.
+                for quantifier in re.findall(r"\{([0-9]+(?:,[0-9]*)?)\}",pattern):
+                    self.assertTrue(all(int(n)<=1000 for n in quantifier.split(",") if n),(name,param))
+                self.assertEqual(definition["interpolationType"],"ENV_VAR")
+        for name,minimum,maximum in (("FeatureDocument",1,4096),("ProvidersDocument",4,32768)):
+            settings=resources[name]["Properties"]["Content"]["parameters"]["Settings"]
+            self.assertEqual((settings["minChars"],settings["maxChars"]),(minimum,maximum))
+            pattern=settings["allowedPattern"]
+            self.assertIsNotNone(re.fullmatch(pattern,"A"*maximum))
+            self.assertIsNone(re.fullmatch(pattern,"A;echo bad"))
+            self.assertIsNone(re.fullmatch(pattern,"A"*(minimum-1)))
 
     def test_build_gzip_header_is_platform_neutral(self):
         import gzip

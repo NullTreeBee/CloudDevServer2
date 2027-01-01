@@ -95,7 +95,9 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     }
     tag = {"Key": "CloudDevServer2", "Value": ref("InstallationId")}
     common_tags = [tag, {"Key": "Name", "Value": sub("clouddev2-${InstallationId}")}]
-    retain = {"DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain"}
+    # Preserve real installations on deletion/replacement, but roll back newly
+    # provisioned resources if the operation that created them fails.
+    retain = {"DeletionPolicy": "RetainExceptOnCreate", "UpdateReplacePolicy": "Retain"}
     r["State"] = resource("AWS::DynamoDB::Table", {
         "BillingMode": "PAY_PER_REQUEST", "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
         "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
@@ -191,13 +193,13 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     feature_task=base64.b64encode((feature_source+"\n"+feature_runtime+"\n"+(ROOT/"cloud-init"/"feature_task.py").read_text()).encode()).decode()
     r["FeatureDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Apply validated optional workspace feature settings",
-            "parameters":{"Settings":{"type":"String","allowedPattern":"[A-Za-z0-9+/=]{1,4096}","interpolationType":"ENV_VAR"}},
+            "parameters":{"Settings":{"type":"String","allowedPattern":"^[A-Za-z0-9+/=]+$","minChars":1,"maxChars":4096,"interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"featureSettings","inputs":{"timeoutSeconds":"600","runCommand":[
                 "set -eu; test -n \"$SSM_Settings\"; printf %s '"+feature_task+"' | base64 -d | python3 -I -"]}}]}})
     pair_source = base64.b64encode((feature_source+"\n"+feature_runtime+"\n"+(ROOT/"cloud-init"/"pair.py").read_text()).encode()).decode()
     r["PairDocument"] = resource("AWS::SSM::Document", {"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Enroll only this workspace in Tailscale",
-            "parameters":{"JobId":{"type":"String","allowedPattern":"[a-zA-Z0-9-]{16,64}","interpolationType":"ENV_VAR"}},
+            "parameters":{"JobId":{"type":"String","allowedPattern":"^[a-zA-Z0-9-]{16,64}$","interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"pair","inputs":{"timeoutSeconds":"300","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_JobId\"; printf %s '"+pair_source+"' | base64 -d > /run/clouddev2-pair.py; "
                     "trap 'rm -f /run/clouddev2-pair.py' EXIT; python3 -I /run/clouddev2-pair.py '${InstallationId}' \"$SSM_JobId\" '${AWS::Region}'") ]}}]}})
@@ -226,7 +228,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     tool_source=base64.b64encode((feature_source+"\n"+(ROOT/"clouddev"/"releases.py").read_text()+"\nCODEX_SOURCE="+repr(codex_source)+"\n"+(ROOT/"cloud-init"/"tool_update.py").read_text()).encode()).decode()
     r["ToolDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Install one verified workspace tool release",
-            "parameters":{"Digest":{"type":"String","allowedPattern":"[0-9a-f]{64}","interpolationType":"ENV_VAR"}},
+            "parameters":{"Digest":{"type":"String","allowedPattern":"^[0-9a-f]{64}$","interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"toolUpdate","inputs":{"timeoutSeconds":"600","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_Digest\"; tmp=$(mktemp /run/clouddev2-tool-update.XXXXXX.py); printf %s '"+tool_source+"' | base64 -d > \"$tmp\"; "
                     "trap 'rm -f \"$tmp\"' EXIT; python3 -I \"$tmp\" '${Releases}' '${AWS::Region}' \"$SSM_Digest\"")]}}]}})
@@ -238,8 +240,8 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     provider_source=base64.b64encode((feature_source+"\n"+(ROOT/"clouddev"/"providers.py").read_text()+"\nGATEWAY_SOURCE="+repr(base64.b64encode((ROOT/"cloud-init"/"ai_gateway.py").read_bytes()).decode())+"\n"+(ROOT/"cloud-init"/"provider_task.py").read_text()).encode()).decode()
     r["ProvidersDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Apply approved AI provider settings without disclosing secrets",
-            "parameters":{"JobId":{"type":"String","allowedPattern":"[a-zA-Z0-9-]{16,64}","interpolationType":"ENV_VAR"},
-                          "Settings":{"type":"String","allowedPattern":"[A-Za-z0-9+/=]{4,32768}","interpolationType":"ENV_VAR"}},
+            "parameters":{"JobId":{"type":"String","allowedPattern":"^[a-zA-Z0-9-]{16,64}$","interpolationType":"ENV_VAR"},
+                          "Settings":{"type":"String","allowedPattern":"^[A-Za-z0-9+/=]{4,}$","minChars":4,"maxChars":32768,"interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"providerUpdate","inputs":{"timeoutSeconds":"600","runCommand":[
                 sub("set -eu; umask 077; test -n \"$SSM_JobId\"; test -n \"$SSM_Settings\"; tmp=$(mktemp /run/clouddev2-ai.XXXXXX.py); "
                     "trap 'rm -f \"$tmp\"' EXIT; printf %s '"+provider_source+"' | base64 -d > \"$tmp\"; "
@@ -247,7 +249,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     discovery_source=base64.b64encode((feature_source+"\n"+(ROOT/"cloud-init"/"provider_discovery.py").read_text()).encode()).decode()
     r["DiscoveryDocument"]=resource("AWS::SSM::Document",{"DocumentType":"Command","DocumentFormat":"JSON","UpdateMethod":"NewVersion",
         "Content":{"schemaVersion":"2.2","description":"Discover provider models without inference",
-            "parameters":{"Provider":{"type":"String","allowedPattern":"bedrock|gemini|openai|anthropic|openrouter|mistral|deepseek","interpolationType":"ENV_VAR"}},
+            "parameters":{"Provider":{"type":"String","allowedPattern":"^(bedrock|gemini|openai|anthropic|openrouter|mistral|deepseek)$","interpolationType":"ENV_VAR"}},
             "mainSteps":[{"action":"aws:runShellScript","name":"discover","inputs":{"timeoutSeconds":"90","runCommand":[
                 sub("set -eu; umask 077; tmp=$(mktemp /run/clouddev2-discovery.XXXXXX.py); trap 'rm -f \"$tmp\"' EXIT; "
                     "printf %s '"+discovery_source+"' | base64 -d > \"$tmp\"; python3 -I \"$tmp\" \"$SSM_Provider\" '${AWS::Region}'")]}}]}})

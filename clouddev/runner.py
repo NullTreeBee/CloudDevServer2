@@ -251,6 +251,7 @@ class Workspace:
             if result["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
             return result["Status"]=="Success" and result.get("StandardOutputContent","").strip()=="ready",command_id
         encoded=base64.b64encode(json.dumps(proposal,separators=(",",":")).encode()).decode()
+        if not 4<=len(encoded)<=32768:raise ValueError("Provider settings size invalid")
         command=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["PROVIDERS_DOCUMENT"],
             Parameters={"JobId":[job_id],"Settings":[encoded]},TimeoutSeconds=600,Comment="CloudDevServer2 AI provider configuration")
         return None,command["Command"]["CommandId"]
@@ -289,6 +290,7 @@ class Workspace:
         from clouddev.state import checksum
         if not command_id:
             encoded=base64.b64encode(json.dumps(settings,separators=(",",":")).encode()).decode()
+            if not 1<=len(encoded)<=4096:raise ValueError("Feature settings size invalid")
             result=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["FEATURE_DOCUMENT"],
                 Parameters={"Settings":[encoded]},TimeoutSeconds=600,Comment="CloudDevServer2 optional feature policy")
             return None,result["Command"]["CommandId"]

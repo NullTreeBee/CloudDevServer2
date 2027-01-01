@@ -152,6 +152,7 @@ def apply(installation,region,allowed,job,encoded):
         raise ValueError("Invalid provider job")
     if not effective(read_policy())["managed_ai"]:
         raise ValueError("Managed AI disabled in feature policy")
+    if not isinstance(encoded,str) or not 4<=len(encoded)<=32768:raise ValueError("Provider settings size invalid")
     data=json.loads(base64.b64decode(encoded,validate=True))
     config=validate(data["config"]);rotate=data["rotate"]
     if rotate is not None and (rotate=="bedrock" or rotate not in config["providers"]):
