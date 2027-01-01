@@ -302,6 +302,29 @@ usage, may omit requests without usage fields, and local history can be lost
 on compute replacement. AWS Budgets default to installation-tagged cost alerts, not hard caps; external providers bill separately. Configure their own provider-side limits as well.
 No automatic cross-provider fallback is enabled.
 
+**If provider setup fails:** use Workspace → Run health check. The updated
+lifecycle worker reports the failed stage (credential storage, Bedrock
+authorization/token, gateway initialization/health, or OpenCode restart)
+without exposing credentials. The management-stack template includes the
+updated fixed provider and diagnostic SSM documents. Update the existing
+CloudFormation stack using the same parameters rather than reinstalling EC2.
+
+For an older deployment affected by the first-install directory permission
+bug, an AWS administrator can use Systems Manager Run Command
+(`AWS-RunShellScript`, select only this workspace) to run:
+
+```sh
+for dir in /opt/clouddev2-ai /etc/opencode; do
+  if [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %u "$dir")" = 0 ]; then
+    chmod 0755 "$dir"
+  fi
+done
+```
+
+Then retry provider configuration in the controller. Do not change permissions
+on `/etc/clouddev2-ai` (which holds encrypted-at-rest, protected credentials
+on the server) or on the usage ledger.
+
 ## Software and infrastructure releases
 
 GitHub Releases is the optional distribution channel, not a runtime dependency.

@@ -18,6 +18,32 @@ INSTALLATION_TAG = "CloudDevServer2"
 MUTABLE_STATES = {"pending", "running", "stopping", "stopped", "shutting-down"}
 
 
+PROVIDER_ERRORS={
+    "feature-disabled":"Managed AI is disabled. Enable OpenCode and Managed AI in Settings.",
+    "bedrock-disabled":"Bedrock inference is not authorized for this AWS stack. Check the AllowBedrock stack parameter.",
+    "bedrock-sdk":"Bedrock token SDK could not be installed. Check workspace internet access and retry.",
+    "bedrock-token":"Bedrock signing token could not be generated. Check the instance role and Bedrock authorization.",
+    "directory-permissions":"AI program directory ownership or permissions are unsafe. Update the stack and retry.",
+    "credential-store":"Unable to access encrypted provider settings. Check the instance role and SSM health.",
+    "missing-key":"Provider credential is missing or expired. Enter the provider key again.",
+    "usage-ledger":"Protected usage ledger is unavailable. Check the encrypted workspace volume; do not delete the ledger.",
+    "service-install":"Could not prepare AI services. Run a workspace health check.",
+    "gateway-config":"Could not write protected AI gateway configuration.",
+    "opencode-config":"Could not write managed OpenCode configuration.",
+    "gateway-start":"AI gateway service could not start. Check gateway service health.",
+    "gateway-health":"AI gateway did not respond on its private local port. Run a workspace health check.",
+    "opencode-restart":"OpenCode could not restart with the managed configuration.",
+    "rollback":"Provider change failed and recovery was incomplete. Run a health check before retrying.",
+    "unexpected":"Provider setup failed at an unexpected stage; run a health check.",
+}
+
+
+def provider_error(result):
+    if isinstance(result,str) and result.startswith("failed:"):
+        return PROVIDER_ERRORS.get(result.partition(":")[2],"Provider configuration failed; check service health")
+    return "Provider configuration failed; check service health"
+
+
 def user_data(bootstrap_files, volume_id, config, hostname):
     if not re.fullmatch(r"vol-[0-9a-f]+", volume_id) or not re.fullmatch(r"clouddev2-[a-z0-9-]+", hostname):
         raise ValueError("Unexpected workspace identity")
@@ -237,7 +263,9 @@ class Workspace:
                 if getattr(exc,"response",{}).get("Error",{}).get("Code")=="InvocationDoesNotExist":return None,command_id
                 raise
             if result["Status"] in {"Pending","InProgress","Delayed","Cancelling"}:return None,command_id
-            return result["Status"]=="Success" and result.get("StandardOutputContent","").strip()=="ready",command_id
+            if result["Status"]=="Success" and result.get("StandardOutputContent","").strip()=="ready":return True,command_id
+            match=re.search(r"(?m)^CLOUDDEV2_PROVIDER_ERROR:([a-z-]+)$",result.get("StandardErrorContent",""))
+            return ("failed:"+match[1] if match and match[1] in PROVIDER_ERRORS else False),command_id
         encoded=base64.b64encode(json.dumps(proposal,separators=(",",":")).encode()).decode()
         if not 4<=len(encoded)<=32768:raise ValueError("Provider settings size invalid")
         command=self.ssm.send_command(InstanceIds=[instance_id],DocumentName=self.env["PROVIDERS_DOCUMENT"],
@@ -414,6 +442,8 @@ class Workspace:
                 if type(data.get(name)) is int and 0<=data[name]<=100:
                     safe[name]=data[name]
             if len(safe)!=8:return False,command_id
+            for name in ("clouddev-ai","clouddev-ai-token.timer"):
+                if data.get(name) in ("active","inactive"):safe[name]=data[name]
             for name,low,high in (("memory_used_percent",0,100),("memory_total_mib",1,10485760),("cpu_count",1,4096)):
                 value=data.get(name)
                 if type(value) is int and low<=value<=high:safe[name]=value
@@ -749,8 +779,8 @@ def step(state, workspace, now):
                     if out.get("ai",{}).get("providers") and not job.get("provider_finished"):
                         success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
                         job.update(provider_command=command,step="restoring-ai-settings")
-                        if success is False:
-                            fail("Workspace ready but restoring AI providers failed");return out
+                        if success is False or isinstance(success,str):
+                            fail("Workspace ready but restoring AI providers failed: "+provider_error(success));return out
                         if success is None:return out
                         job["provider_finished"]=True
                     if workspace.env.get("FEATURE_DOCUMENT") and out.get("features_applied") != desired(out):
@@ -1005,17 +1035,22 @@ def step(state, workspace, now):
                 done("Provider catalogue updated")
     elif action=="configure-providers":
         if power!="running":fail("Workspace must remain running")
+        elif "bedrock" in job["proposed"]["config"]["providers"] and workspace.env.get("ERGO_ALLOWED")=="false":
+            if job["proposed"]["rotate"]:
+                try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/stage/{job['id']}")
+                except Exception:pass
+            fail(PROVIDER_ERRORS["bedrock-disabled"])
         else:
             result,command=workspace.configure_providers(iid,job["id"],job["proposed"],job.get("command_id"))
             job.update(command_id=command,step="applying-ai-settings")
             if result is True:
                 out["ai"]=job["proposed"]["config"]
                 done("Provider settings updated")
-            elif result is False:
+            elif result is False or isinstance(result,str):
                 if job["proposed"]["rotate"]:
                     try:workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/stage/{job['id']}")
                     except Exception:pass
-                fail("Provider configuration failed; check service health")
+                fail(provider_error(result))
     elif action=="diagnose":
         if power!="running":
             fail("Workspace must be running")

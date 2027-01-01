@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 services={}
-for name in ("dev-opencode","dev-code-server","dev-files","tailscaled","dev-imds-guard"):
+for name in ("dev-opencode","dev-code-server","dev-files","tailscaled","dev-imds-guard","clouddev-ai","clouddev-ai-token.timer"):
     services[name]="active" if subprocess.run(["systemctl","is-active","--quiet",name],timeout=5).returncode==0 else "inactive"
 for label,path in (("workspace","/srv/dev"),("root","/")):
     usage=shutil.disk_usage(path)

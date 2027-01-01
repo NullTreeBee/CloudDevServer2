@@ -991,7 +991,7 @@ function render(){
   $("rollback-runner").disabled=!!live||!history.runner?.length;
   $("tool-versions").textContent="OpenCode: "+(state.tool_versions?.opencode||"bundled")+" · VS Code: "+(state.tool_versions?.["code-server"]||"bundled")+" · Codex: "+(state.diagnostics?.codex_version||state.tool_versions?.codex||"not yet reported");
   const d=state.diagnostics||{};
-  $("diagnostics").textContent=state.diagnostics?Object.entries(d).filter(([k])=>k.startsWith("dev-")||["tailscaled","bootstrap"].includes(k)).map(([key,value])=>key+": "+value).join(" · "):"Health checks refresh automatically while running.";
+  $("diagnostics").textContent=state.diagnostics?Object.entries(d).filter(([k])=>k.startsWith("dev-")||["tailscaled","bootstrap","clouddev-ai","clouddev-ai-token.timer"].includes(k)).map(([key,value])=>key+": "+value).join(" · "):"Health checks refresh automatically while running.";
   $("diagnostic-time").textContent=state.diagnostic_at?"Last reported: "+new Date(state.diagnostic_at).toLocaleString():"No health check yet";
   const metrics=$("machine-health");metrics.replaceChildren();
   for(const [key,label] of [["memory_used_percent","Memory"],["workspace_disk_used_percent","Workspace disk"],["root_disk_used_percent","System disk"]]){

@@ -55,6 +55,29 @@ with tempfile.NamedTemporaryFile(mode="w",dir=directory,delete=False) as out:
 os.replace(tmp,directory/"bedrock-token")
 """
 
+class ProviderFailure(Exception):
+    """Fixed diagnostic code, never raw exception text or credential data."""
+
+
+def provider_phase(code, function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except ProviderFailure:
+        raise
+    except Exception:
+        raise ProviderFailure(code) from None
+
+
+def public_directory(path):
+    # SSM sets umask 077. mkdir(mode=0755) alone actually creates 0700.
+    # Repair prior failed attempts, but never follow a substituted symlink.
+    path.mkdir(mode=0o755,parents=True,exist_ok=True)
+    info=path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.geteuid() or info.st_mode&0o022:
+        raise ProviderFailure("directory-permissions")
+    os.chmod(path,0o755)
+
+
 def command(*args,timeout=90):
     return subprocess.run(list(map(str,args)),check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=timeout)
 
@@ -117,13 +140,14 @@ def initialize(region,bedrock):
     except KeyError:command("useradd","--system","--user-group","--no-create-home","--shell","/usr/sbin/nologin","clouddev-ai")
     gid=grp.getgrnam("clouddev-ai").gr_gid
     BASE.mkdir(mode=0o750,exist_ok=True);os.chown(BASE,0,gid);os.chmod(BASE,0o750)
-    SERVICE_DIR.mkdir(mode=0o755,exist_ok=True)
+    public_directory(SERVICE_DIR)
+    public_directory(MANAGED.parent)
     atomic(SERVICE_DIR/"gateway.py",base64.b64decode(GATEWAY_SOURCE),0o644)
     atomic(Path("/etc/systemd/system/clouddev-ai.service"),UNIT,0o644)
     if bedrock:
         if not Path("/opt/dev-ergo-token/bin/python").exists():
-            command("python3","-m","venv","/opt/dev-ergo-token",timeout=90)
-        command("/opt/dev-ergo-token/bin/python","-m","pip","install","--isolated","--disable-pip-version-check","--index-url","https://pypi.org/simple","--only-binary=:all:","aws-bedrock-token-generator==1.1.0",timeout=150)
+            provider_phase("bedrock-sdk",command,"python3","-m","venv","/opt/dev-ergo-token",timeout=90)
+        provider_phase("bedrock-sdk",command,"/opt/dev-ergo-token/bin/python","-m","pip","install","--isolated","--disable-pip-version-check","--index-url","https://pypi.org/simple","--only-binary=:all:","aws-bedrock-token-generator==1.1.0",timeout=150)
         atomic(SERVICE_DIR/"token.py",TOKEN_SCRIPT,0o644)
         atomic(Path("/etc/systemd/system/clouddev-ai-token.service"),"""[Unit]
 Description=Refresh scoped Bedrock credential
@@ -140,25 +164,25 @@ OnUnitActiveSec=1h
 [Install]
 WantedBy=timers.target
 """,0o644)
-    prepare_usage_ledger(gid)
-    command("systemctl","daemon-reload")
+    provider_phase("usage-ledger",prepare_usage_ledger,gid)
+    provider_phase("service-install",command,"systemctl","daemon-reload")
     if bedrock:
-        command("systemctl","start","clouddev-ai-token.service")
-        command("systemctl","enable","--now","clouddev-ai-token.timer")
+        provider_phase("bedrock-token",command,"systemctl","start","clouddev-ai-token.service")
+        provider_phase("bedrock-token",command,"systemctl","enable","--now","clouddev-ai-token.timer")
     return gid
 
 def apply(installation,region,allowed,job,encoded):
     if os.geteuid()!=0 or not re.fullmatch(r"[a-z0-9]{8,16}",installation) or not re.fullmatch(r"[a-zA-Z0-9-]{16,64}",job) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+",region):
         raise ValueError("Invalid provider job")
     if not effective(read_policy())["managed_ai"]:
-        raise ValueError("Managed AI disabled in feature policy")
+        raise ProviderFailure("feature-disabled")
     if not isinstance(encoded,str) or not 4<=len(encoded)<=32768:raise ValueError("Provider settings size invalid")
     data=json.loads(base64.b64decode(encoded,validate=True))
     config=validate(data["config"]);rotate=data["rotate"]
     if rotate is not None and (rotate=="bedrock" or rotate not in config["providers"]):
         raise ValueError("Invalid credential rotation")
     bedrock="bedrock" in config["providers"]
-    if bedrock and allowed!="true":raise ValueError("Bedrock not authorized")
+    if bedrock and allowed!="true":raise ProviderFailure("bedrock-disabled")
     import boto3
     ssm=boto3.client("ssm",region_name=region)
     prefix=f"/clouddev2/{installation}/providers/"
@@ -166,29 +190,29 @@ def apply(installation,region,allowed,job,encoded):
     lockpath=Path("/run/clouddev2-provider.lock")
     with lockpath.open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        old=get_optional(ssm,name)
+        old=provider_phase("credential-store",get_optional,ssm,name)
         previous=json.loads(old) if old else {"keys":{},"job":None}
         keys={k:v for k,v in previous["keys"].items() if k in config["providers"]}
         if rotate and previous.get("job")!=job:
-            key=get_optional(ssm,stage)
+            key=provider_phase("credential-store",get_optional,ssm,stage)
             if not isinstance(key,str) or not re.fullmatch(r"[!-~]{8,512}",key):
-                raise ValueError("Provider key unavailable")
+                raise ProviderFailure("missing-key")
             keys[rotate]=key
         if set(config["providers"])-{"bedrock"}!=set(keys):
-            raise ValueError("Missing provider credential")
+            raise ProviderFailure("missing-key")
         saved=json.dumps({"keys":keys,"job":job},separators=(",",":"))
         if len(saved.encode())>4000:raise ValueError("Credential storage limit exceeded")
-        gid=initialize(region,bedrock)
+        gid=provider_phase("service-install",initialize,region,bedrock)
         target=BASE/"gateway.json"
         old_local=target.read_bytes() if target.exists() else None
         old_managed=MANAGED.read_bytes() if MANAGED.exists() else None
         try:
             # Secret stays in encrypted SSM and root/group-owned host config.
-            if old!=saved:ssm.put_parameter(Name=name,Value=saved,Type="SecureString",Overwrite=True)
-            atomic(target,json.dumps({"region":region,"config":config,"keys":keys}),0o640,gid)
-            atomic(MANAGED,json.dumps(managed_config(config)),0o644)
-            command("systemctl","enable","--now","clouddev-ai.service")
-            command("systemctl","restart","clouddev-ai.service")
+            if old!=saved:provider_phase("credential-store",ssm.put_parameter,Name=name,Value=saved,Type="SecureString",Overwrite=True)
+            provider_phase("gateway-config",atomic,target,json.dumps({"region":region,"config":config,"keys":keys}),0o640,gid)
+            provider_phase("opencode-config",atomic,MANAGED,json.dumps(managed_config(config)),0o644)
+            provider_phase("gateway-start",command,"systemctl","enable","--now","clouddev-ai.service")
+            provider_phase("gateway-start",command,"systemctl","restart","clouddev-ai.service")
             if config["providers"]:
                 import time
                 for attempt in range(10):
@@ -197,19 +221,13 @@ def apply(installation,region,allowed,job,encoded):
                         with urllib.request.urlopen("http://127.0.0.1:8091/"+provider+"/v1/models",timeout=2) as reply:
                             if json.load(reply).get("object")=="list":break
                     except (OSError,ValueError,KeyError):time.sleep(1)
-                else:raise RuntimeError("Gateway not ready")
-            command("systemctl","restart","dev-opencode.service")
+                else:raise ProviderFailure("gateway-health")
+            provider_phase("opencode-restart",command,"systemctl","restart","dev-opencode.service")
         except Exception:
-            if old_local is None:target.unlink(missing_ok=True)
-            else:atomic(target,old_local,0o640,gid)
-            if old_managed is None:MANAGED.unlink(missing_ok=True)
-            else:atomic(MANAGED,old_managed,0o644)
-            if old is None:
-                try:ssm.delete_parameter(Name=name)
-                except ssm.exceptions.ParameterNotFound:pass
-            else:ssm.put_parameter(Name=name,Value=old,Type="SecureString",Overwrite=True)
-            try:command("systemctl","restart","clouddev-ai.service","dev-opencode.service")
-            except Exception:pass
+            try:
+                rollback(target,old_local,old_managed,ssm,name,old,gid)
+            except Exception:
+                raise ProviderFailure("rollback") from None
             raise
         if rotate:
             try:ssm.delete_parameter(Name=stage)
@@ -219,8 +237,28 @@ def apply(installation,region,allowed,job,encoded):
             Path("/run/clouddev2-ai/bedrock-token").unlink(missing_ok=True)
         print("ready")
 
+
+def rollback(target,old_local,old_managed,ssm,name,old,gid):
+    if old_local is None:target.unlink(missing_ok=True)
+    else:atomic(target,old_local,0o640,gid)
+    if old_managed is None:MANAGED.unlink(missing_ok=True)
+    else:atomic(MANAGED,old_managed,0o644)
+    if old is None:
+        try:ssm.delete_parameter(Name=name)
+        except ssm.exceptions.ParameterNotFound:pass
+    else:ssm.put_parameter(Name=name,Value=old,Type="SecureString",Overwrite=True)
+    if old_local is None:
+        command("systemctl","stop","clouddev-ai.service")
+        command("systemctl","restart","dev-opencode.service")
+    else:
+        command("systemctl","restart","clouddev-ai.service","dev-opencode.service")
+
+
 if __name__=="__main__":
     try:apply(*sys.argv[1:])
+    except ProviderFailure as exc:
+        print("CLOUDDEV2_PROVIDER_ERROR:"+str(exc),file=sys.stderr)
+        sys.exit(1)
     except Exception:
-        print("Provider configuration failed; previous configuration retained where possible",file=sys.stderr)
+        print("CLOUDDEV2_PROVIDER_ERROR:unexpected",file=sys.stderr)
         sys.exit(1)
