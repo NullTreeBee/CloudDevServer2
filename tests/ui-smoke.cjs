@@ -6,12 +6,25 @@ const root=path.join(__dirname,"..","controller");
 const config={region:"eu-west-2",bedrock_region:"eu-west-2",instance_type:"m7i-flex.large",root_gb:24,workspace_gb:40,max_session_hours:2,monthly_runtime_hours:60,monthly_budget_usd:25,ergo_monthly_budget_usd:8,enable_ergo:false,agent_concurrency:1,backup_interval_hours:0,backup_limit:7};
 let state={revision:1,config_revision:0,config,power:"stopped",instance_id:"i-test",runtime_seconds:3600,snapshots:["snap-example"],jobs:[],tailnet_dns:"example.tail123.ts.net"};
 const calls=[];
+const releases=[
+ {component:"controller",version:"2.0.6",digest:"a".repeat(64),summary:"Controller"},
+ {component:"api",version:"2.0.6",digest:"b".repeat(64),summary:"API"},
+ {component:"runner",version:"2.0.6",digest:"c".repeat(64),summary:"Runner"}
+];
 const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url,"http://localhost");
  const send=(body,status=200,type="application/json")=>{res.writeHead(status,{"content-type":type});res.end(type==="application/json"?JSON.stringify(body):body)};
  if(url.pathname==="/config.json")return send({clientId:"test",authOrigin:"https://example.invalid",installation:"test-preview"});
  if(url.pathname==="/api/status")return send(state);
  if(url.pathname==="/api/usage")return send({costs:{total:{actual:"1.23"}},model:{InputTokenCount:1234,OutputTokenCount:234}});
+ if(url.pathname==="/api/catalog")return send({entries:releases});
+ if(url.pathname==="/api/catalog-release"){
+  let body="";for await(const chunk of req)body+=chunk;const data=JSON.parse(body);calls.push(data);
+  const item=releases.find(x=>x.digest===data.digest);
+  const proposed={component:item.component,version:item.version,digest:item.digest};
+  const job={id:data.id,action:"update-backend",status:"awaiting-approval",step:"accepted",proposed,plan_digest:"release-plan",plan:{current:{},proposed}};
+  state.jobs=[job];return send({job},202);
+ }
  if(url.pathname==="/api/jobs"){let body="";for await(const chunk of req)body+=chunk;const data=JSON.parse(body);calls.push(data);state.jobs=[{id:data.id,action:data.action,status:"awaiting-approval",step:"accepted",plan_digest:"test-digest",plan:{current:config,proposed:data.config}}];return send({accepted:true},202);}
  if(url.pathname==="/api/approve"){let body="";for await(const chunk of req)body+=chunk;calls.push(JSON.parse(body));state.jobs[0].status="queued";return send({accepted:true},202);}
  const name=url.pathname==="/"? "index.html":url.pathname.slice(1);
@@ -61,6 +74,33 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole("button",{name:"Settings",exact:true}).click();
   await page.getByRole("heading",{name:"Costs and savings"}).waitFor();
   assert.equal(await page.getByText("Immutable GitHub releases; no separate signing key",{exact:true}).count(),1);
+  // The maintenance list reserves exactly one row per component. Review,
+  // progress and technical disclosure belong to that same row.
+  state.controller_release=releases[0].digest;
+  state.release_runtime={api:{lambda_version:"2",version:"2.0.6"},runner:{lambda_version:"3",version:"2.0.5"}};
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("button",{name:"Maintain",exact:true}).click();
+  const runner=page.locator("#update-runner");
+  await runner.getByRole("button",{name:"Review update"}).waitFor();
+  assert.equal(await page.locator("#release-catalog>.update-row").count(),3);
+  await page.locator("#update-controller").getByText("Up to date",{exact:true}).waitFor();
+  await page.locator("#update-api").getByText("Up to date",{exact:true}).waitFor();
+  await runner.getByRole("button",{name:"Review update"}).click();
+  await runner.getByRole("button",{name:"Install update",exact:true}).waitFor();
+  assert.equal(await runner.getByRole("button",{name:"Review update"}).count(),0);
+  assert.equal((await runner.innerText()).includes(releases[2].digest),false);
+  await runner.getByText("Technical details",{exact:true}).click();
+  assert.equal((await runner.innerText()).includes(releases[2].digest),true);
+  await runner.getByText("Technical details",{exact:true}).click();
+  await runner.getByRole("button",{name:"Install update",exact:true}).click();
+  await runner.getByText("Queued",{exact:true}).waitFor();
+  assert.equal(calls.at(-1).digest,"release-plan");
+  state.jobs[0].status="running";state.jobs[0].step="health-check";
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await runner.getByText("Checking new version",{exact:true}).waitFor();
+  await page.setViewportSize({width:320,height:760});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.equal(await page.locator(".maintenance-details[open]").count(),0);
   assert.deepEqual(errors,[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.screenshot({path:"/tmp/clouddev2-mobile-test.png",fullPage:true});

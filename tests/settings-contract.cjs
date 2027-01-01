@@ -17,7 +17,7 @@ const state={config_revision:0,power:"stopped",instance_id:"i-test",jobs:[],conf
  max_session_hours:2,monthly_runtime_hours:60,monthly_budget_usd:25,ergo_monthly_budget_usd:8,
  enable_ergo:false,agent_concurrency:1,backup_interval_hours:0,backup_limit:7
 },hub_version:"test",runtime_seconds:3600,tailnet_dns:"example.tail123.ts.net"};
-const ctx=vm.createContext({state,config:{installation:"test",authOrigin:"https://auth.example"},$,element:(tag,text)=>new Node(tag,text),
+const ctx=vm.createContext({state,config:{installation:"test",authOrigin:"https://auth.example"},$,element:(tag,text,klass)=>{const node=new Node(tag,text);node.className=klass;return node;},
  document:{createElement:tag=>new Node(tag),querySelectorAll:selector=>selector==="[data-setup-return]"?[$("back-to-setup")]:[]},notice:()=>{},busy:false,
  showPage:id=>pages.push(id),openSettings:id=>pages.push(id),mutate:(path,data)=>requests.push({path,data}),
  usageAt:0,location:{origin:"https://controller.example"},submitJob:(action,config)=>submitted.push({action,config})});
@@ -143,8 +143,8 @@ console.log("Budget settings DOM contract passed (simulated DOM, no browser)");
 
 require("./auth-contract.cjs");
 
-// The 2.0.4 controller's actual digest must remove its card, not hide API
-// and runner merely because their release labels have the same version.
+// One row per component; an installed component remains visible, but
+// an already-installed release never has a second update button.
 const controllerDigest="a".repeat(64),apiDigest="b".repeat(64),runnerDigest="c".repeat(64);
 state.controller_release=controllerDigest;state.jobs=[];delete state.stop_requested;
 ctx.catalogFixture=[
@@ -152,32 +152,77 @@ ctx.catalogFixture=[
  {component:"api",version:"2.0.4",digest:apiDigest,summary:"API"},
  {component:"runner",version:"2.0.4",digest:runnerDigest,summary:"Runner"}
 ];
+const updateRows=()=>$("release-catalog").children;
+const updateRow=name=>updateRows().find(x=>x.id==="update-"+name);
+const buttons=node=>walk(node).filter(n=>n.tagName==="button");
+const label=(node,text)=>walk(node).some(n=>n.textContent===text);
+const refreshUpdates=()=>vm.runInContext("renderReleaseCatalog()",ctx);
 vm.runInContext("catalogEntries=catalogFixture;renderReleaseCatalog()",ctx);
 assert.equal($("controller-version").textContent,"Controller: 2.0.4");
-assert.equal($("release-catalog").children.length,2);
-assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Management API · 2.0.4"));
-assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Lifecycle worker · 2.0.4"));
+assert.equal(updateRows().length,3);
+assert.ok(label(updateRow("controller"),"Up to date"));
+assert.equal(buttons(updateRow("controller")).length,0);
+assert.ok(label(updateRow("api"),"Available 2.0.4"));
+assert.ok(label(updateRow("runner"),"Available 2.0.4"));
+assert.equal(buttons(updateRow("api"))[0].textContent,"Review update");
+
 state.backend_versions={api:"2"};
 state.jobs=[{action:"update-backend",status:"succeeded",step:"Backend version activated",target_version:"2",proposed:{component:"api",version:"2.0.4",digest:apiDigest}}];
-vm.runInContext("renderReleaseCatalog()",ctx);
-assert.equal($("release-catalog").children.length,1);
+refreshUpdates();
+assert.equal(buttons(updateRow("api")).length,0);
+assert.ok(label(updateRow("api"),"Up to date"));
 // A CloudFormation update may move a live alias without updating the old
 // job history; the actually executing version must win.
 state.release_runtime={api:{lambda_version:"3",version:"2.0.3"},runner:{lambda_version:"5",version:"2.0.4"}};
-vm.runInContext("renderReleaseCatalog()",ctx);
-assert.equal($("release-catalog").children.length,1);
-assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Management API · 2.0.4"));
+refreshUpdates();
+assert.ok(label(updateRow("api"),"Available 2.0.4"));
+assert.equal(buttons(updateRow("runner")).length,0);
 state.release_runtime.api.version="2.0.4";
-vm.runInContext("renderReleaseCatalog()",ctx);
-assert.equal($("release-catalog").children.length,0);
+refreshUpdates();
+assert.equal(buttons($("release-catalog")).length,0);
 assert.equal($("catalog-status").textContent,"All listed releases are installed.");
 // Old runner rollback doesn't report runtime build; last successful alias
 // change must supersede the stale observation.
 state.backend_versions.runner="4";
 state.release_runtime.runner.observed_at="2027-01-01T10:00:00Z";
 state.jobs.unshift({action:"rollback-backend",status:"succeeded",step:"Backend version activated",target_version:"4",completed:"2027-01-01T10:01:00Z",proposed:{component:"runner",version:"4"}});
-vm.runInContext("renderReleaseCatalog()",ctx);
-assert.ok(walk($("release-catalog")).some(n=>n.textContent==="Lifecycle worker · 2.0.4"));
-console.log("Installed release and rollback catalogue contract passed");
+refreshUpdates();
+assert.ok(label(updateRow("runner"),"Available 2.0.4"));
+
+// Selected component expands in place; no duplicate release card or raw
+// hashes in the normal reading order. Approval still carries the exact digest.
+state.release_runtime.runner={lambda_version:"4",version:"2.0.3"};
+const proposed={component:"runner",version:"2.0.4",digest:runnerDigest};
+const review={id:"review-runner",action:"update-backend",status:"awaiting-approval",step:"accepted",proposed,plan:{proposed,current:{}},plan_digest:"approved-plan"};
+state.jobs.unshift(review);
+refreshUpdates();
+assert.equal(updateRows().length,3);
+assert.ok(label(updateRow("runner"),"Ready to install"));
+assert.ok(label(updateRow("runner"),"2.0.3 → 2.0.4"));
+assert.deepEqual(buttons(updateRow("runner")).map(b=>b.textContent),["Install update","Cancel"]);
+assert.equal(buttons($("release-catalog")).filter(b=>b.textContent==="Review update").length,0);
+const technical=walk(updateRow("runner")).find(n=>n.tagName==="details");
+assert.ok(technical);
+assert.ok(walk(technical).some(n=>n.textContent.includes(runnerDigest)));
+const visibleNodes=node=>node.tagName==="details"?[node,...node.children.filter(n=>n.tagName==="summary")]:[node,...node.children.flatMap(visibleNodes)];
+assert.ok(!visibleNodes(updateRow("runner")).some(n=>n.textContent.includes(runnerDigest)||n.textContent.includes("awaiting-approval")));
+buttons(updateRow("runner"))[0].onclick();
+assert.equal(requests.at(-1).path,"approve");
+assert.equal(requests.at(-1).data.digest,"approved-plan");
+buttons(updateRow("runner"))[1].onclick();
+assert.equal(requests.at(-1).path,"cancel");
+const sameRow=updateRow("runner");refreshUpdates();assert.equal(updateRow("runner"),sameRow,"unchanged polling preserves expanded details");
+review.status="running";review.step="health-check";refreshUpdates();
+assert.ok(label(updateRow("runner"),"Checking new version"));
+assert.deepEqual(buttons(updateRow("runner")).map(b=>b.textContent),["Cancel"]);
+review.status="failed";review.error="Candidate health check failed";refreshUpdates();
+assert.ok(label(updateRow("runner"),"Candidate health check failed"));
+assert.ok(buttons(updateRow("runner")).some(b=>b.textContent==="Retry update"));
+review.status="succeeded";review.target_version="6";state.backend_versions.runner="6";state.release_runtime.runner={lambda_version:"6",version:"2.0.4"};refreshUpdates();
+assert.equal(buttons(updateRow("runner")).length,0);
+assert.ok(label(updateRow("runner"),"Up to date"));
+assert.ok(html.indexOf('id="release-catalog"')<html.indexOf("Backups &amp; rebuild"));
+assert.ok(!html.includes('id="update-operation"'));
+console.log("Compact update list, inline approval, progress and rollback contract passed");
 
 require("./update-contract.cjs");

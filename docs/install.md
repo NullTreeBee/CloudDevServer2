@@ -225,15 +225,19 @@ from the exact `rust-vVERSION` release). Do not publish a hash you have not veri
 
 **Phone updates:** for a private repository, create a fine-grained, expiring token
 scoped to the release repository with **Contents: Read-only**. Save it under
-Maintenance → Private GitHub release access. It lives only in standard
+Maintenance → Advanced & recovery → Private GitHub release access. It lives only in standard
 encrypted Parameter Store and can be removed there. Never use the developer
 workspace's GitHub token, a classic broad PAT, or an AWS access key. The API
 validates repository access before saving but cannot independently determine
 every permission you selected. For a public release repository no token is needed.
 
-Use **Maintenance → Check for updates → Review update → Approve plan**.
-Installed components are listed separately; the current release is not offered
-again. The reviewed plan, progress and any rejection appear in Maintenance.
+Open **Maintenance**, which checks for updates on the first visit. You can also
+select **Check for updates** at any time. Each component has one row showing the
+installed version and any available release. Select **Review update**, then
+**Install update** within that row. Progress, failure and reload actions appear
+in the same row; hashes and internal steps are under Technical details.
+Backups and rebuild are collapsed separately from Advanced & recovery, which
+contains rollback controls, recovery access and private repository settings.
 Updates require a recent administrator sign-in (within 15 minutes); if prompted,
 sign in again and retry the review. Reload the controller after its update
 completes. API and worker software versions are reported by the executing

@@ -7,7 +7,7 @@ async function test(){
  const state={jobs:[],instance_id:null},waiting=deferred(),statuses=[waiting.promise,Promise.resolve({jobs:[{id:"review",action:"update-backend",status:"awaiting-approval"}]})];
  let statusCalls=0;const messages=[],pages=[],calls=[],nodes=new Map();
  const ctx=vm.createContext({state,token:"token",redirecting:false,freshSession:false,refreshInFlight:null,busy:false,pendingUpdateJob:null,
-  updateActions:new Set(["update-backend","update-controller"]),notice:()=>{},render:()=>{},renderReleaseCatalog:()=>{},refreshUsage:()=>{},
+  updateActions:new Set(["update-backend","update-controller"]),updateComponent:()=>"runner",notice:()=>{},render:()=>{},renderReleaseCatalog:()=>{},refreshUsage:()=>{},
   maintenanceFeedback:(...args)=>messages.push(args),showPage:x=>pages.push(x),authScreen:()=>{},
   $:id=>{if(!nodes.has(id))nodes.set(id,{scrollIntoView(){},append(){}});return nodes.get(id);},
   api:async(path,data)=>{calls.push(path);if(path==="status"){statusCalls++;return statuses.shift();}if(path==="catalog-release")return {job:{id:data.id,action:"update-backend",status:"awaiting-approval"}};throw Error("Unexpected call "+path);}});
@@ -19,11 +19,11 @@ async function test(){
  await Promise.all([polling,request]);
  assert.equal(statusCalls,2,"a fresh status request must follow the earlier poll");
  assert.equal(pages.at(-1),"maintenance");
- assert.ok(messages.some(m=>m[0].includes("Review the plan")));
+ assert.equal(messages.at(-1)[0],"","successful review relies on the inline operation instead of a duplicate notice");
  // The same error that was formerly above the fold is shown by Maintenance.
  ctx.api=async()=>{throw Error("Fresh sign-in required");};
  await vm.runInContext('mutate("catalog-release",{id:"second",digest:"test"})',ctx);
- assert.deepEqual(messages.at(-1),["Fresh sign-in required",true,true]);
+ assert.deepEqual(messages.at(-1),["Fresh sign-in required",true,true,true]);
  assert.equal(ctx.busy,false);
  console.log("Update submission, polling race and inline reauthentication contract passed");
 }

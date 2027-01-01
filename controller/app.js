@@ -96,6 +96,7 @@ function element(tag,text,klass){const n=document.createElement(tag);n.textConte
 const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function renderJob(job,controls){
+  if(updateActions.has(job.action))return renderUpdateJob(job,controls,false);
   const box=element("div","","job"),component=job.proposed?.component;box.append(element("h3",(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",job.status+" · "+job.step));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
@@ -258,7 +259,7 @@ function renderBudget(){
 // Release digests identify controller packages; Lambda version numbers are
 // deployment identities, not software versions. Prefer observed runtime builds,
 // and recover releases installed by older workers from completed job history.
-let catalogEntries=null,catalogLoading=false,pendingUpdateJob=null;
+let catalogEntries=null,catalogLoading=false,pendingUpdateJob=null,catalogError=false,catalogAutoChecked=false,catalogRenderKey=null;
 const releaseLabels={controller:"Controller",api:"Management API",runner:"Lifecycle worker",opencode:"OpenCode","code-server":"VS Code",codex:"Codex",infrastructure:"Infrastructure settings"};
 const updateActions=new Set(["update-controller","rollback-controller","update-backend","rollback-backend","update-tool","update-infrastructure","rollback-infrastructure","configure-infrastructure"]);
 function installedRelease(component){
@@ -300,37 +301,152 @@ function renderInstalledReleases(){
   $("controller-version").textContent="Controller: "+installedLabel("controller");
   $("backend-versions").textContent="Management API: "+installedLabel("api")+" · Lifecycle worker: "+installedLabel("runner");
 }
-function maintenanceFeedback(message,reauth=false,scroll=false){
-  const box=$("update-feedback");box.hidden=!message;box.textContent=message||"";
+function updateComponent(job){
+  const p=job?.proposed||job?.plan?.proposed||{};
+  if(!job)return null;
+  if(job.action.includes("controller"))return "controller";
+  if(job.action.includes("backend"))return p.component;
+  if(job.action==="update-tool")return p.tool;
+  if(job.action.includes("infrastructure"))return "infrastructure";
+  return null;
+}
+function compactVersion(component){
+  if(component==="infrastructure")return null;
+  if(["controller","api","runner"].includes(component))return installedRelease(component).version||null;
+  return (component==="codex"?state?.diagnostics?.codex_version:null)||state?.tool_versions?.[component]||null;
+}
+function updateStatus(job){
+  const rollback=job.action.startsWith("rollback");
+  const settings=job.action==="configure-infrastructure";
+  if(job.status==="awaiting-approval")return rollback?"Confirm rollback":settings?"Review settings":"Ready to install";
+  if(job.status==="queued")return "Queued";
+  if(job.status==="running")return ({prepare:"Preparing update",publish:"Publishing candidate", "health-check":"Checking new version", "switch-alias":"Activating new version", "updating-tool":"Updating workspace tool"})[job.step]||"Applying changes";
+  if(job.status==="succeeded")return rollback?"Rollback complete":settings?"Settings updated":"Update complete";
+  if(job.status==="failed")return rollback?"Rollback failed":settings?"Settings update failed":"Update failed";
+  if(job.status==="cancelled")return "Cancelled";
+  return "Waiting for status";
+}
+function renderUpdateJob(job,controls,inline=true){
+  const component=updateComponent(job),proposal=job.proposed||job.plan?.proposed||{};
+  const rollback=job.action.startsWith("rollback"),infra=component==="infrastructure";
+  const box=element("div","",inline?"update-review":"job update-review");
+  if(!inline)box.append(element("h3",(releaseLabels[component]||"Software")+" · "+(rollback?"Rollback":"Update")));
+  const heading=element("h4",updateStatus(job),job.status==="running"||job.status==="queued"?"update-progress":"");
+  box.append(heading);
+  if(job.status==="awaiting-approval"){
+    if(infra){
+      const current=job.plan?.current||{},next=proposal.settings||{};
+      for(const [key,label,unit] of [["log_retention_days","Log retention"," days"],["api_rate","API rate","/sec"],["api_burst","API burst",""]]){
+        if(next[key]!==undefined&&current[key]!==next[key])box.append(element("p",label+": "+(current[key]??"Not reported")+" → "+next[key]+unit));
+      }
+      box.append(element("p","Shorter log retention may permanently expire older logs. Your workspace volume is retained."));
+    }else if(rollback){
+      box.append(element("p","Restore the previous verified "+(releaseLabels[component]||"component")+" version. Your workspace data is retained."));
+    }else{
+      const target=proposal.tool_version||proposal.version,current=compactVersion(component);
+      if(target)box.append(element("p",current&&current!==target?current+" → "+target:"Install version "+target,"update-version-change"));
+      box.append(element("p",component==="controller"?"The controller will need a reload when installation finishes.":component==="api"||component==="runner"?"The new version is checked before activation. Your workspace data is retained.":"The workspace tool may restart. Save active work before continuing."));
+    }
+  }else if(job.status==="running"||job.status==="queued"){
+    const target=proposal.tool_version||proposal.version;
+    if(target&&!rollback)box.append(element("p","Version "+target));
+    box.append(element("p","You can leave this screen while the operation runs."));
+  }else if(job.status==="succeeded"&&proposal.version&&!rollback&&!infra){
+    box.append(element("p","Version "+(proposal.tool_version||proposal.version)));
+  }
+  if(job.error)box.append(element("p",job.error,"update-error"));
+  if(controls&&job.status==="awaiting-approval"){
+    const row=element("div","","actions"),approve=element("button",rollback?"Confirm rollback":infra?"Apply changes":"Install update","primary"),cancel=element("button","Cancel","quiet");
+    approve.disabled=busy;cancel.disabled=busy;
+    approve.onclick=()=>{
+      // Preserve the original server-required confirmation for infrastructure.
+      if(infra&&!confirm("Approve these infrastructure settings? Shorter log retention may permanently expire older logs."))return;
+      mutate("approve",{id:job.id,digest:job.plan_digest,confirm:infra});
+    };
+    cancel.onclick=()=>mutate("cancel",{id:job.id});
+    row.append(approve,cancel);box.append(row);
+  }else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)&&job.status==="running"))){
+    const row=element("div","","actions"),cancel=element("button","Cancel","quiet");
+    cancel.disabled=busy;cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(cancel);box.append(row);
+  }
+  // Raw digests and machine-oriented status are useful for troubleshooting,
+  // but not necessary for deciding whether to install a release.
+  const details=element("details",""),summary=element("summary","Technical details");
+  const technical={status:job.status,step:job.step,proposal};
+  if(job.plan_digest)technical.plan_digest=job.plan_digest;
+  if(job.previous_version)technical.previous_lambda_version=job.previous_version;
+  if(job.target_version)technical.target_lambda_version=job.target_version;
+  details.append(summary,element("div",JSON.stringify(technical,null,2),"changes"));box.append(details);
+  return box;
+}
+function controllerNeedsReload(job){
+  if(job?.status!=="succeeded"||updateComponent(job)!=="controller"||location.pathname?.startsWith("/recovery"))return false;
+  const script=document.querySelector?.('script[type="module"]');
+  const loaded=script?.src?new URL(script.src,location.origin).searchParams.get("release")||"builtin":"builtin";
+  return loaded!==(state.controller_release||"builtin");
+}
+function maintenanceFeedback(message,reauth=false,scroll=false,error=false){
+  const box=$("update-feedback");box.hidden=!message;box.textContent=message||"";box.className="update-feedback"+(reauth||error?" error":"");
   if(reauth){const sign=element("button","Sign in again","primary");sign.onclick=logout;box.append(sign);}
   if(scroll&&message)box.scrollIntoView?.({block:"center"});
 }
 function renderReleaseCatalog(){
   if(!state)return;
   renderInstalledReleases();
-  const latest=state.jobs.find(j=>updateActions.has(j.action));
   if(pendingUpdateJob&&state.jobs.some(j=>j.id===pendingUpdateJob.id))pendingUpdateJob=null;
-  const job=pendingUpdateJob||latest;
-  const review=$("update-operation");
-  review.hidden=!job;
-  review.replaceChildren(...(job?[renderJob(job,true)]:[]));
-  if(job?.status==="succeeded"&&["update-controller","rollback-controller"].includes(job.action)){const reload=element("button","Reload controller");reload.onclick=()=>location.reload();review.append(reload);}
+  const latest=state.jobs.find(j=>updateActions.has(j.action));
+  const live=state.jobs.find(j=>updateActions.has(j.action)&&!terminal.has(j.status));
+  const job=pendingUpdateJob||live||latest;
+  const component=updateComponent(job);
   const activeOperation=!!state.stop_requested||state.jobs.some(j=>!terminal.has(j.status))||!!pendingUpdateJob;
   const locked=busy||catalogLoading||activeOperation;
-  $("check-updates").disabled=catalogLoading||busy;
-  if(catalogEntries===null)return;
-  const available=catalogEntries.filter(x=>!alreadyInstalled(x));
-  const installed=catalogEntries.length-available.length;
-  $("catalog-status").textContent=available.length?available.length+" available update"+(available.length===1?"":"s")+(installed?" · "+installed+" already installed":""):catalogEntries.length?"All listed releases are installed.":"No immutable releases published yet.";
-  if(available.length&&activeOperation)$("catalog-status").textContent+=" · Finish or cancel the active operation before reviewing another update.";
+  const reload=controllerNeedsReload(job);
+  const available=(catalogEntries||[]).filter(x=>!alreadyInstalled(x));
+  const components=[...new Set(["controller","api","runner",...(catalogEntries||[]).map(x=>x.component),...(component?[component]:[])])];
+  const check=$("check-updates");check.disabled=catalogLoading||busy;check.textContent=catalogLoading?"Checking…":"Check for updates";
+  const status=$("catalog-status");
+  if(catalogLoading)status.textContent="Checking for updates…";
+  else if(catalogError)status.textContent="Unable to check for updates.";
+  else if(catalogEntries===null)status.textContent="Check for available updates.";
+  else if(!available.length)status.textContent=catalogEntries.length?"All listed releases are installed.":"No releases published yet.";
+  else status.textContent=available.length+" update"+(available.length===1?"":"s")+" available";
+  if(activeOperation&&!live&&!pendingUpdateJob&&available.length)status.textContent+=" · Another operation is active.";
+  const key=JSON.stringify([components.map(c=>[c,compactVersion(c),installedRelease(c)]),available,job,locked,reload,!!state.stop_requested,catalogEntries!==null]);
+  if(key===catalogRenderKey)return; // Keep expanded technical details and focus during unchanged polls.
+  catalogRenderKey=key;
   const list=$("release-catalog");
   list.replaceChildren();
-  for(const item of available){
-    const row=element("div","","job");
-    row.append(element("h3",(releaseLabels[item.component]||item.component)+" · "+item.version),element("p",item.summary));
-    const b=element("button","Review update","primary");b.disabled=locked;
-    b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});
-    row.append(b);list.append(row);
+  for(const name of components){
+    const row=element("div","","update-row");row.id="update-"+name;
+    const head=element("div","","update-row-head"),info=element("div","","update-row-info");
+    const version=compactVersion(name),choices=available.filter(x=>x.component===name);
+    info.append(element("h3",releaseLabels[name]||name),
+      element("p",name==="infrastructure"?"Management settings":version?"Installed "+version:"Installed version not reported"));
+    head.append(info);row.append(head);
+    const attached=job&&component===name;
+    if(attached&&!terminal.has(job.status)){
+      row.append(renderUpdateJob(job,true));list.append(row);continue;
+    }
+    if(attached&&reload){
+      const completed=element("div","","update-review"),b=element("button","Reload controller","primary");
+      completed.append(element("h4","Update complete"),element("p","Reload to open the installed version."));
+      b.onclick=()=>location.reload();completed.append(b);row.append(completed);list.append(row);continue;
+    }
+    if(attached&&job.status==="failed")row.append(renderUpdateJob(job,false));
+    if(choices.length){
+      for(const item of choices){
+        const choice=element("div","","update-choice");
+        choice.append(element("span","Available "+item.version));
+        if(!activeOperation){
+          const b=element("button",attached&&job.status==="failed"?"Retry update":"Review update","primary");
+          b.disabled=locked;b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});choice.append(b);
+        }else choice.append(element("span","Waiting for current operation","update-state"));
+        row.append(choice);
+      }
+    }else if((catalogEntries||[]).some(x=>x.component===name&&alreadyInstalled(x))){
+      head.append(element("span","Up to date","update-state current"));
+    }
+    list.append(row);
   }
 }
 function renderSettingsDirectory(){
@@ -587,16 +703,14 @@ $("provider-form").onsubmit=e=>{
 $("ai-limits").onsubmit=e=>{e.preventDefault();const next=aiConfig();next.default=$("default-model").value||null;next.concurrency=Number($("ai-concurrency").value);next.rpm=Number($("ai-rpm").value);next.tpm=Number($("ai-tpm").value);sendAi(next);};
 async function checkCatalog(){
   if(!token||catalogLoading||busy)return;
-  catalogLoading=true;catalogEntries=null;
-  $("release-catalog").replaceChildren();$("check-updates").disabled=true;
-  $("catalog-status").textContent="Checking immutable GitHub Releases…";
-  maintenanceFeedback("");
+  catalogLoading=true;catalogEntries=null;catalogError=false;catalogAutoChecked=true;
+  maintenanceFeedback("");renderReleaseCatalog();
   try{
     const result=await api("catalog");
     catalogEntries=result.entries;
   }catch(e){
-    $("catalog-status").textContent="Could not verify release catalogue.";
-    maintenanceFeedback(e.message,false,true);
+    catalogError=true;
+    maintenanceFeedback(e.message,false,true,true);
   }finally{
     catalogLoading=false;renderReleaseCatalog();
   }
@@ -606,10 +720,9 @@ async function saveReleaseSource(value){
   if(!token||busy)return;busy=true;
   try{const result=await api("release-source",{token:value});
     $("release-source-status").textContent=result.connected?"Repository access saved.":"Repository access removed.";
-    catalogEntries=null;$("release-catalog").replaceChildren();
-    $("catalog-status").textContent="Check for updates when ready.";
+    catalogEntries=null;catalogError=false;catalogAutoChecked=false;renderReleaseCatalog();
   }catch(e){$("release-source-status").textContent=e.message;if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("release-source-status").append(sign);}}
-  finally{busy=false;}
+  finally{busy=false;if(state)renderReleaseCatalog();}
 }
 $("release-source-form").onsubmit=e=>{e.preventDefault();const field=$("release-source-token");const value=field.value;field.value="";saveReleaseSource(value);};
 $("clear-release-source").onclick=()=>saveReleaseSource(null);
@@ -635,26 +748,25 @@ async function mutate(path,data){
   const maintenance=path==="catalog-release"||updateActions.has(data.action)||updateActions.has(state?.jobs?.find(j=>j.id===data.id)?.action)||!!pendingUpdateJob&&pendingUpdateJob.id===data.id;
   if(busy){if(maintenance)maintenanceFeedback("Another request is being submitted. Please wait.",false,true);return;}
   busy=true;
-  if(maintenance){maintenanceFeedback(path==="catalog-release"?"Preparing the verified update for review…":"Submitting update request…",false,true);renderReleaseCatalog();}
+  if(maintenance){notice("");maintenanceFeedback(path==="catalog-release"?"Preparing update…":"Submitting request…");renderReleaseCatalog();}
   try{
     const result=await api(path,data);
-    notice("Request accepted. Updates continue even if you close this app.");
+    if(!maintenance)notice("Request accepted. Updates continue even if you close this app.");
     // Use the returned reviewed plan immediately. A periodic status request
     // may already be in flight and may contain pre-mutation state.
     if(maintenance&&result.job){pendingUpdateJob=result.job;renderReleaseCatalog();}
     const refreshed=await refresh(true);
     if(maintenance){
       const job=state?.jobs?.find(j=>j.id===data.id)||pendingUpdateJob||result.job;
-      maintenanceFeedback(job?.status==="awaiting-approval"?"Review the plan below, then approve it.":refreshed?"Request accepted. Progress is shown below.":"Request accepted. Status is temporarily unavailable; refresh to check progress.");
-      if(path==="catalog-release"||data.action&&updateActions.has(data.action))showPage("maintenance");
-      renderReleaseCatalog();$("update-operation").scrollIntoView?.({block:"start"});
+      maintenanceFeedback(refreshed?"":"Request accepted. Status is temporarily unavailable; refresh to check progress.");
+      if($("maintenance").hidden!==false)showPage("maintenance");
+      renderReleaseCatalog();$("update-"+updateComponent(job))?.scrollIntoView?.({block:"nearest"});
     }else if(["jobs","providers"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
       showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget"].includes(data.action))?"setup":"overview");
     }
   }catch(e){
-    notice(e.message);
-    if(maintenance){showPage("maintenance");maintenanceFeedback(e.message,e.message.includes("Fresh sign-in"),true);}
-    else if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);$("notice").scrollIntoView?.({block:"center"});}
+    if(maintenance){if($("maintenance").hidden!==false)showPage("maintenance");maintenanceFeedback(e.message,e.message.includes("Fresh sign-in"),true,true);}
+    else {notice(e.message);if(e.message.includes("Fresh sign-in")){const sign=element("button","Sign in again","primary");sign.onclick=logout;$("notice").append(sign);$("notice").scrollIntoView?.({block:"center"});}}
   }finally{busy=false;if(state)render();}
 }
 function submitJob(action,proposed){const body={id:crypto.randomUUID(),action};if(proposed)body.config=proposed;return mutate("jobs",body);}
@@ -668,6 +780,7 @@ function showPage(id){
   for(const tab of document.querySelectorAll("[data-page]"))tab.removeAttribute("aria-current");
   document.querySelector('[data-page="'+(id==="setup"?"overview":id)+'"]').setAttribute("aria-current","page");
   window.scrollTo(0,0);
+  if(id==="maintenance"&&!catalogAutoChecked&&!catalogLoading&&!busy)void checkCatalog();
 }
 function openSettings(id){showPage("settings");$(id).scrollIntoView({block:"start"});}
 for(const b of document.querySelectorAll("[data-page]"))b.onclick=()=>showPage(b.dataset.page);
