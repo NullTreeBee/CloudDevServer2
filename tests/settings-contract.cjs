@@ -416,4 +416,50 @@ assert.ok(html.indexOf('id="release-catalog"')<html.indexOf("Backups &amp; rebui
 assert.ok(!html.includes('id="update-operation"'));
 console.log("Compact update list, inline approval, progress and rollback contract passed");
 
+// The queue-capable controller allows additions while the first update runs.
+state.update_queue_supported=true;
+state.jobs=[];
+state.update_queue=[];
+state.controller_release="builtin";
+state.release_runtime={api:{lambda_version:"5",version:"2.0.3"},runner:{lambda_version:"6",version:"2.0.3"}};
+state.backend_versions={api:"5",runner:"6"};
+ctx.crypto={randomUUID:()=>"batch-test-12345678"};
+let confirmations=[];ctx.confirm=message=>{confirmations.push(message);return true;};
+refreshUpdates();
+assert.equal($("update-all").hidden,false);
+assert.equal($("update-all").disabled,false);
+$("update-all").onclick();
+assert.equal(requests.at(-1).path,"catalog-release");
+assert.deepEqual(Array.from(requests.at(-1).data.digests),[controllerDigest,apiDigest,runnerDigest]);
+assert.equal(requests.at(-1).data.confirm,true);
+assert.match(confirmations.at(-1),/Management API 2.0.4/);
+const runningApi={id:"api-live-update",action:"update-backend",status:"running",step:"publish",proposed:{component:"api",version:"2.0.4",digest:apiDigest}};
+state.jobs=[runningApi];refreshUpdates();
+assert.ok(label(updateRow("api"),"Publishing candidate"));
+const runnerQueue=buttons(updateRow("runner")).find(x=>x.textContent==="Queue update");
+assert.ok(runnerQueue&&!runnerQueue.disabled,"another component remains queueable while API is running");
+runnerQueue.onclick();
+assert.deepEqual(Array.from(requests.at(-1).data.digests),[runnerDigest]);
+const waitingRunner={id:"runner-waiting",action:"update-backend",status:"queued",step:"waiting-for-turn",proposed:{component:"runner",version:"2.0.4",digest:runnerDigest}};
+state.update_queue=[waitingRunner];refreshUpdates();
+assert.ok(label(updateRow("runner"),"Queued · waiting for its turn"));
+assert.ok(!buttons(updateRow("runner")).some(x=>x.textContent==="Queue update"));
+assert.ok(!buttons(updateRow("controller")).find(x=>x.textContent==="Queue update").disabled);
+$("update-all").onclick();
+assert.deepEqual(Array.from(requests.at(-1).data.digests),[controllerDigest],"Update all only includes not-installed/not-pending components");
+buttons(updateRow("runner")).find(x=>x.textContent==="Remove from queue").onclick();
+assert.equal(requests.at(-1).path,"cancel");
+assert.equal(requests.at(-1).data.id,waitingRunner.id);
+state.jobs=[];state.update_queue=[waitingRunner];refreshUpdates();
+assert.ok(label(updateRow("runner"),"Queued · waiting for its turn"));
+assert.ok(vm.runInContext("hasPendingOperation()",ctx));
+state.update_queue=[];state.jobs=[{id:"backup-job",action:"backup",status:"running",step:"snapshot-pending"}];refreshUpdates();
+assert.equal($("update-all").disabled,true);
+assert.ok(buttons(updateRow("api")).find(x=>x.textContent==="Queue update").disabled);
+state.jobs=[];state.update_queue_supported=false;refreshUpdates();
+assert.equal($("update-all").hidden,true);
+assert.ok(buttons(updateRow("api")).some(x=>x.textContent==="Review update"),"legacy installations retain the review operation");
+console.log("Bulk and individual queueing, pending components, cancellation and legacy fallback passed");
+
+
 require("./update-contract.cjs");

@@ -85,6 +85,7 @@ def runner_handler(event, context):
     try:
         updated = step(state, workspace, datetime.now(timezone.utc))
         identity=runtime_release(env)
+        if identity:identity["update_queue_protocol"]=1
         previous=updated.get("release_runtime",{}).get("runner",{})
         if identity and any(previous.get(k)!=v for k,v in identity.items()):
             updated.setdefault("release_runtime",{})["runner"]={**identity,"observed_at":datetime.now(timezone.utc).isoformat()}

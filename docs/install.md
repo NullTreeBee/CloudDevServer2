@@ -241,9 +241,24 @@ every permission you selected. For a public release repository no token is neede
 
 Open **Maintenance**, which checks for updates on the first visit. You can also
 select **Check for updates** at any time. Each component has one row showing the
-installed version and any available release. Select **Review update**, then
-**Install update** within that row. Progress, failure and reload actions appear
-in the same row; hashes and internal steps are under Technical details.
+installed version and any available release. Select **Update all** and confirm
+the listed versions to queue every eligible software update, or select
+**Queue update** in individual rows, even while an earlier update runs. Waiting
+updates can be removed from the queue. They run serially in AWS and continue
+when the phone is closed or EC2 is stopped (workspace-tool updates require a
+running workspace). An eligible batch orders API, lifecycle worker, tools and
+controller; previously queued requests keep their FIFO position. Failed jobs
+report their error and independent queued updates continue. Infrastructure
+settings always require separate review and explicit approval.
+
+Existing installations must install the queue-capable Management API and
+Lifecycle worker once through **Review update → Install update**, using the
+older controller or the automatic legacy fallback in the new one. After the
+worker's next scheduled tick, Update all is available. New installations support
+the queue directly. No stack update or new AWS resource is needed.
+
+Progress, failure and reload actions appear in the same row; hashes and
+internal steps are under Technical details.
 Backups and rebuild are collapsed separately from Advanced & recovery, which
 contains rollback controls, recovery access and private repository settings.
 Updates require a recent administrator sign-in (within 15 minutes); if prompted,
@@ -252,8 +267,10 @@ completes. API and worker software versions are reported by the executing
 release; older installations may show a Lambda number or a release digest
 when their software version cannot be established. The controller downloads the latest immutable stable release catalogue from the
 installer-pinned repository, checks the tag, GitHub asset SHA-256 and
-catalogue metadata, and stages only the selected component. The worker checks
-the approved digest again before activation; cached packages are retained for
+catalogue metadata, and stages only the selected immutable components. Each approved queued
+component keeps its verified plan and may wait up to 24 hours; the worker
+revalidates the configuration and starts its preparation timer at promotion.
+The worker checks the approved digest again before activation; cached packages are retained for
 rollback. Arbitrary local package uploads are not accepted. Normal controller
 and EC2 operations, including rollback of staged packages, need no GitHub access.
 

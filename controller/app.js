@@ -95,6 +95,7 @@ async function api(path,body,retried=false) {
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
 const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
+function hasPendingOperation(){return !!state?.update_queue?.length||!!state?.jobs?.some(j=>!terminal.has(j.status));}
 const setupJobNames={
   install:["Install workspace","Install workspace"],
   configure:["Workspace settings","Save settings"],
@@ -380,7 +381,7 @@ function renderStorageEstimate(form){
   $("workspace-storage-estimate").textContent=valid?root+workspace+" GiB total after installation"+(Number.isFinite(rate)&&rate>0?" · about $"+((root+workspace)*rate).toFixed(2)+"/month in disk storage"+(override>0?" (manual price)":" (AWS list price)"):" · regional storage price pending")+". Retained disks and snapshots are extra.":"Enter valid disk sizes for the storage estimate.";
 }
 function workspaceLockReason(){
-  if(busy||state.stop_requested||state.jobs.some(j=>!terminal.has(j.status)))return "Wait for the current operation to finish.";
+  if(busy||state.stop_requested||hasPendingOperation())return "Wait for the current operation to finish.";
   if(state.instance_id&&state.power!=="stopped")return "Stop the workspace before applying these changes.";
   return "";
 }
@@ -473,7 +474,7 @@ function renderConfig(){
   }
   showWorkspaceCategory(workspaceCategory);
   renderInstancePricing($("config-form"));renderStorageEstimate($("config-form"));
-  const live=state.jobs.some(j=>!terminal.has(j.status)),locked=workspaceLockReason();
+  const live=hasPendingOperation(),locked=workspaceLockReason();
   workspaceReviewButton.disabled=!!locked;
   workspaceFormStatus.hidden=!locked;workspaceFormStatus.textContent=locked;
   const form=$("feature-form"),f=featureValues(),same=state.features_applied&&Object.keys(f).every(k=>f[k]===state.features_applied[k]);
@@ -541,7 +542,7 @@ function renderBudget(){
     if(proposed.ergo_monthly_budget_usd>proposed.monthly_budget_usd){notice("Bedrock alert must fit inside the total alert.");return;}
     submitJob("configure-budget",proposed);
   };
-  form.querySelector("button").disabled=busy||!!state.stop_requested||state.jobs.some(j=>!terminal.has(j.status));
+  form.querySelector("button").disabled=busy||!!state.stop_requested||hasPendingOperation();
   $("budget-sync-status").textContent=budgetStatus();
   $("budget-label").textContent=saved.budget_scope==="account"?"Billing account alert":saved.budget_scope==="off"?"Budget monitoring":"Workspace budget alert";
   $("budget").textContent=saved.budget_scope==="off"?"Off":"$"+saved.monthly_budget_usd;
@@ -551,8 +552,9 @@ function renderBudget(){
 // Release digests identify controller packages; Lambda version numbers are
 // deployment identities, not software versions. Prefer observed runtime builds,
 // and recover releases installed by older workers from completed job history.
-let catalogEntries=null,catalogLoading=false,pendingUpdateJob=null,catalogError=false,catalogAutoChecked=false,catalogRenderKey=null;
+let catalogEntries=null,catalogLoading=false,pendingUpdateJob=null,pendingQueueJobs=[],catalogError=false,catalogAutoChecked=false,catalogRenderKey=null;
 const releaseLabels={controller:"Controller",api:"Management API",runner:"Lifecycle worker",opencode:"OpenCode","code-server":"VS Code",codex:"Codex",infrastructure:"Infrastructure settings"};
+const queueActions=new Set(["update-controller","update-backend","update-tool"]);
 const updateActions=new Set(["update-controller","rollback-controller","update-backend","rollback-backend","update-tool","update-infrastructure","rollback-infrastructure","configure-infrastructure"]);
 function installedRelease(component){
   const jobs=state?.jobs||[];
@@ -572,6 +574,11 @@ function installedRelease(component){
     const lambdaVersion=observed?.lambda_version||recorded;
     const known=lambdaVersion&&jobs.find(j=>j.status==="succeeded"&&j.action==="update-backend"&&j.proposed?.component===component&&j.target_version===lambdaVersion)?.proposed;
     return {digest:known?.digest,version:observed?.version||known?.version,lambdaVersion};
+  }
+  if(["opencode","code-server","codex"].includes(component)){
+    const actual=(component==="codex"?state?.diagnostics?.codex_version:null)||state?.tool_versions?.[component];
+    const known=jobs.find(j=>j.status==="succeeded"&&j.action==="update-tool"&&j.proposed?.tool===component&&j.proposed?.tool_version===actual)?.proposed;
+    return {digest:known?.digest,version:known?.version};
   }
   return {};
 }
@@ -611,7 +618,7 @@ function updateStatus(job){
   const rollback=job.action.startsWith("rollback");
   const settings=job.action==="configure-infrastructure";
   if(job.status==="awaiting-approval")return rollback?"Confirm rollback":settings?"Review settings":"Ready to install";
-  if(job.status==="queued")return "Queued";
+  if(job.status==="queued")return job.step==="waiting-for-turn"?"Queued · waiting for its turn":"Queued";
   if(job.status==="running")return ({prepare:"Preparing update",publish:"Publishing candidate", "health-check":"Checking new version", "switch-alias":"Activating new version", "updating-tool":"Updating workspace tool"})[job.step]||"Applying changes";
   if(job.status==="succeeded")return rollback?"Rollback complete":settings?"Settings updated":"Update complete";
   if(job.status==="failed")return rollback?"Rollback failed":settings?"Settings update failed":"Update failed";
@@ -658,7 +665,7 @@ function renderUpdateJob(job,controls,inline=true){
     cancel.onclick=()=>mutate("cancel",{id:job.id});
     row.append(approve,cancel);box.append(row);
   }else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)&&job.status==="running"))){
-    const row=element("div","","actions"),cancel=element("button","Cancel","quiet");
+    const row=element("div","","actions"),cancel=element("button",job.step==="waiting-for-turn"?"Remove from queue":"Cancel","quiet");
     cancel.disabled=busy;cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(cancel);box.append(row);
   }
   // Raw digests and machine-oriented status are useful for troubleshooting,
@@ -682,58 +689,90 @@ function maintenanceFeedback(message,reauth=false,scroll=false,error=false){
   if(reauth){const sign=element("button","Sign in again","primary");sign.onclick=logout;box.append(sign);}
   if(scroll&&message)box.scrollIntoView?.({block:"center"});
 }
+function softwareQueueEligible(item){
+  if(["controller","api","runner"].includes(item.component))return true;
+  const feature={opencode:"opencode","code-server":"vscode",codex:"codex"}[item.component];
+  return !!feature&&!!state.instance_id&&state.power==="running"&&featureEffective()[feature]&&
+    (!state.feature_policy_ready||!!state.features_applied&&featureEffective(state.features_applied)[feature]);
+}
+function latestByComponent(items){
+  const version=v=>String(v).split(".").map(Number);
+  const newer=(a,b)=>{const x=version(a.version),y=version(b.version);for(let i=0;i<3;i++)if(x[i]!==y[i])return x[i]>y[i];return false;};
+  const map=new Map();
+  for(const item of items)if(!map.has(item.component)||newer(item,map.get(item.component)))map.set(item.component,item);
+  return [...map.values()];
+}
+function submitUpdateQueue(items){
+  if(!items.length||busy)return;
+  const lines=items.map(item=>(releaseLabels[item.component]||item.component)+" "+item.version);
+  if(!confirm("Queue these verified software updates?\n\n"+lines.join("\n")+"\n\nThey run one at a time, even if you close the controller. Save open work before updating workspace tools."))return;
+  mutate("catalog-release",{id:crypto.randomUUID(),digests:items.map(x=>x.digest),confirm:true});
+}
 function renderReleaseCatalog(){
   if(!state)return;
   renderInstalledReleases();
-  if(pendingUpdateJob&&state.jobs.some(j=>j.id===pendingUpdateJob.id))pendingUpdateJob=null;
-  const latest=state.jobs.find(j=>updateActions.has(j.action));
-  const live=state.jobs.find(j=>updateActions.has(j.action)&&!terminal.has(j.status));
-  const job=pendingUpdateJob||live||latest;
-  const component=updateComponent(job);
-  const activeOperation=!!state.stop_requested||state.jobs.some(j=>!terminal.has(j.status))||!!pendingUpdateJob;
+  const persisted=[...state.jobs,...(state.update_queue||[])];
+  if(pendingUpdateJob&&persisted.some(j=>j.id===pendingUpdateJob.id))pendingUpdateJob=null;
+  pendingQueueJobs=pendingQueueJobs.filter(j=>!persisted.some(x=>x.id===j.id));
+  const waiting=[...(state.update_queue||[]),...pendingQueueJobs];
+  const allJobs=[...(pendingUpdateJob?[pendingUpdateJob]:[]),...state.jobs,...waiting];
+  const active=allJobs.filter(j=>!terminal.has(j.status));
+  const live=active.find(j=>j.step!=="waiting-for-turn");
+  const activeOperation=!!state.stop_requested||active.length>0;
   const locked=busy||catalogLoading||activeOperation;
-  const reload=controllerNeedsReload(job);
+  const queueSupported=state.update_queue_supported===true;
+  const queueAllowed=queueSupported&&!state.stop_requested&&(!live||queueActions.has(live.action));
+  const occupied=new Set(active.map(updateComponent).filter(Boolean));
   const available=(catalogEntries||[]).filter(x=>!alreadyInstalled(x));
-  const components=[...new Set(["controller","api","runner",...(catalogEntries||[]).map(x=>x.component),...(component?[component]:[])])];
+  const remaining=available.filter(x=>!occupied.has(x.component));
+  const queueChoices=latestByComponent(remaining.filter(softwareQueueEligible));
+  const components=[...new Set(["controller","api","runner",...(catalogEntries||[]).map(x=>x.component),...waiting.map(updateComponent).filter(Boolean),...active.filter(j=>updateActions.has(j.action)).map(updateComponent).filter(Boolean)])];
   const check=$("check-updates");check.disabled=catalogLoading||busy;check.textContent=catalogLoading?"Checking…":"Check for updates";
+  const all=$("update-all");all.hidden=!queueSupported;all.disabled=busy||catalogLoading||!queueAllowed||!queueChoices.length;
+  all.textContent="Update all";all.onclick=()=>submitUpdateQueue(queueChoices);
+  const help=$("update-queue-help");help.hidden=!queueSupported&&!available.length;
+  help.textContent=queueSupported?"Updates run one at a time, even when you leave this screen. Infrastructure settings require separate approval.":"Install the Management API and Lifecycle worker updates to enable the update queue.";
   const status=$("catalog-status");
   if(catalogLoading)status.textContent="Checking for updates…";
   else if(catalogError)status.textContent="Unable to check for updates.";
   else if(catalogEntries===null)status.textContent="Check for available updates.";
   else if(!available.length)status.textContent=catalogEntries.length?"All listed releases are installed.":"No releases published yet.";
-  else status.textContent=available.length+" update"+(available.length===1?"":"s")+" available";
-  if(activeOperation&&!live&&!pendingUpdateJob&&available.length)status.textContent+=" · Another operation is active.";
-  // A reviewed job remains active after the request completes. Include busy
-  // independently: its approval/cancel controls must unlock on completion
-  // even when the catalogue-wide "locked" state has not changed.
-  const key=JSON.stringify([components.map(c=>[c,compactVersion(c),installedRelease(c)]),available,job,busy,catalogLoading,activeOperation,reload,!!state.stop_requested,catalogEntries!==null]);
-  if(key===catalogRenderKey)return; // Keep expanded technical details and focus during unchanged polls.
+  else status.textContent=remaining.length+" update"+(remaining.length===1?"":"s")+" available";
+  if(waiting.length)status.textContent+=" · "+waiting.length+" queued";
+  if(activeOperation&&!active.some(j=>updateActions.has(j.action))&&remaining.length)status.textContent+=" · Another operation is active.";
+  const latestFor=name=>active.find(j=>updateComponent(j)===name)||allJobs.find(j=>updateActions.has(j.action)&&updateComponent(j)===name);
+  const currentJobs=components.map(latestFor);
+  const reload=controllerNeedsReload(latestFor("controller"));
+  const key=JSON.stringify([components.map(c=>[c,compactVersion(c),installedRelease(c)]),available,currentJobs,busy,catalogLoading,activeOperation,reload,!!state.stop_requested,catalogEntries!==null,queueSupported,queueAllowed,queueChoices,waiting]);
+  if(key===catalogRenderKey)return;
   catalogRenderKey=key;
-  const list=$("release-catalog");
-  list.replaceChildren();
+  const list=$("release-catalog");list.replaceChildren();
   for(const name of components){
     const row=element("div","","update-row");row.id="update-"+name;
     const head=element("div","","update-row-head"),info=element("div","","update-row-info");
-    const version=compactVersion(name),choices=available.filter(x=>x.component===name);
+    const version=compactVersion(name),choices=available.filter(x=>x.component===name),job=latestFor(name);
     info.append(element("h3",releaseLabels[name]||name),
       element("p",name==="infrastructure"?"Management settings":version?"Installed "+version:"Installed version not reported"));
     head.append(info);row.append(head);
-    const attached=job&&component===name;
-    if(attached&&!terminal.has(job.status)){
+    if(job&&!terminal.has(job.status)){
       row.append(renderUpdateJob(job,true));list.append(row);continue;
     }
-    if(attached&&reload){
+    if(name==="controller"&&reload){
       const completed=element("div","","update-review"),b=element("button","Reload controller","primary");
       completed.append(element("h4","Update complete"),element("p","Reload to open the installed version."));
       b.onclick=()=>location.reload();completed.append(b);row.append(completed);list.append(row);continue;
     }
-    if(attached&&job.status==="failed")row.append(renderUpdateJob(job,false));
+    if(job&&job.status==="failed")row.append(renderUpdateJob(job,false));
     if(choices.length){
       for(const item of choices){
-        const choice=element("div","","update-choice");
-        choice.append(element("span","Available "+item.version));
-        if(!activeOperation){
-          const b=element("button",attached&&job.status==="failed"?"Retry update":"Review update","primary");
+        const choice=element("div","","update-choice");choice.append(element("span","Available "+item.version));
+        if(queueSupported&&softwareQueueEligible(item)){
+          const b=element("button",job?.status==="failed"?"Queue retry":"Queue update","primary");
+          b.disabled=busy||catalogLoading||!queueAllowed;b.onclick=()=>submitUpdateQueue([item]);choice.append(b);
+        }else if(queueSupported&&name!=="infrastructure"){
+          choice.append(element("span","Start workspace and enable tool","update-state"));
+        }else if(!activeOperation){
+          const b=element("button",job?.status==="failed"?"Retry update":"Review update","primary");
           b.disabled=locked;b.onclick=()=>mutate("catalog-release",{id:crypto.randomUUID(),digest:item.digest});choice.append(b);
         }else choice.append(element("span","Waiting for current operation","update-state"));
         row.append(choice);
@@ -763,7 +802,7 @@ function renderSettingsDirectory(){
       const field=form.elements.namedItem(name);if(field)field.value=value;
     }
   }
-  form.querySelector("button").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
+  form.querySelector("button").disabled=busy||hasPendingOperation();
   form.onsubmit=e=>{e.preventDefault();const data=Object.fromEntries([...new FormData(form)].map(([k,v])=>[k,Number(v)]));if(data.api_burst<data.api_rate){notice("API burst must be at least the API rate.");return;}submitJob("configure-infrastructure",data);};
   $("settings-infra").replaceChildren(kv("Installation ID",config.installation),kv("AWS region",state.config.region),kv("Instance",state.instance_id||"Not installed"),kv("Workspace volume",state.volume_id||"Not reported"),kv("Log retention",(infrastructure.log_retention_days??14)+" days"),kv("API throttle",(infrastructure.api_rate??10)+" requests/sec · burst "+(infrastructure.api_burst??20)),kv("Versions","Controller "+installedLabel("controller")+" · API "+installedLabel("api")+" · Runner "+installedLabel("runner")+" · Hub "+(state.hub_version||"not installed")));
   const hourly=state.config.hourly_compute_cents/100||state.compute_price_usd,gb=state.config.workspace_gb+(state.instance_id?state.config.root_gb:0),rate=state.config.gp3_monthly_mills_per_gib/1000||state.storage_price_usd;
@@ -859,7 +898,7 @@ function renderSetup(live,power){
   for(const id of ["stop-now","setup-stop-now"]){$(id).hidden=!emergency||(id==="setup-stop-now"&&!setupLive);$(id).disabled=busy||!!state.stop_requested;}
 }
 function render(){
-  const live=state.jobs.find(j=>!terminal.has(j.status));
+  const live=state.jobs.find(j=>!terminal.has(j.status))||state.update_queue?.[0];
   const power=state.power||"absent";
   $("power").textContent=power==="absent"?"Not installed":power.charAt(0).toUpperCase()+power.slice(1);
   $("server-detail").textContent=state.instance_id?state.config.instance_type+" · "+state.config.region:"Install your private development workspace.";
@@ -869,7 +908,7 @@ function render(){
   $("runtime-progress").value=Math.min(100,(state.runtime_seconds||0)/(state.config.monthly_runtime_hours*36));
   renderBudget();
   $("active-job").replaceChildren(live?renderJob(live,true):element("p","No operation running."));
-  $("history").replaceChildren(...state.jobs.map(j=>renderJob(j,false)));
+  $("history").replaceChildren(...[...(state.update_queue||[]),...state.jobs].map(j=>renderJob(j,false)));
   $("snapshots").replaceChildren(...(state.snapshots||[]).map(s=>{
     const row=element("div","","job");row.append(element("p",s));
     const restore=element("button","Review restore");restore.disabled=!!live||!!state.instance_id;
@@ -948,7 +987,7 @@ function renderSession(){
   const remaining=Math.max(0,Math.min(state.config.max_session_hours*3600-elapsed,state.config.monthly_runtime_hours*3600-(state.runtime_seconds||0),(stopAt-Date.now())/1000));
   $("stop-schedule").textContent=Number.isFinite(stopAt)?"Scheduled stop: "+new Date(stopAt).toLocaleString():"Optional earlier automatic stop; never extends your runtime limits.";
   $("cancel-schedule").hidden=!Number.isFinite(stopAt);
-  $("cancel-schedule").disabled=$("schedule-stop").disabled=busy||state.jobs.some(j=>!terminal.has(j.status));
+  $("cancel-schedule").disabled=$("schedule-stop").disabled=busy||hasPendingOperation();
   const minutes=Math.floor(remaining/60);
   $("session-cost").textContent=featureEffective().cost_insights&&(state.config.hourly_compute_cents||state.compute_price_usd)?"Estimated session compute: $"+(elapsed/3600*(state.config.hourly_compute_cents/100||state.compute_price_usd)).toFixed(2):"";
   $("session-remaining").textContent=remaining<60?"Less than a minute":Math.floor(minutes/60)+"h "+minutes%60+"m";
@@ -1071,7 +1110,7 @@ async function refresh(afterCurrent=false) {
   return refreshInFlight;
 }
 async function mutate(path,data){
-  const maintenance=path==="catalog-release"||updateActions.has(data.action)||updateActions.has(state?.jobs?.find(j=>j.id===data.id)?.action)||!!pendingUpdateJob&&pendingUpdateJob.id===data.id;
+  const maintenance=path==="catalog-release"||updateActions.has(data.action)||updateActions.has([...(state?.jobs||[]),...(state?.update_queue||[]),...pendingQueueJobs].find(j=>j.id===data.id)?.action)||!!pendingUpdateJob&&pendingUpdateJob.id===data.id;
   if(busy){if(maintenance)maintenanceFeedback("Another request is being submitted. Please wait.",false,true);return;}
   busy=true;
   if(maintenance){notice("");maintenanceFeedback(path==="catalog-release"?"Preparing update…":"Submitting request…");renderReleaseCatalog();}
@@ -1081,12 +1120,13 @@ async function mutate(path,data){
     // Use the returned reviewed plan immediately. A periodic status request
     // may already be in flight and may contain pre-mutation state.
     if(maintenance&&result.job){pendingUpdateJob=result.job;renderReleaseCatalog();}
+    if(maintenance&&result.jobs){pendingQueueJobs=[...new Map([...pendingQueueJobs,...result.jobs].map(j=>[j.id,j])).values()].filter(j=>!terminal.has(j.status));renderReleaseCatalog();}
     const refreshed=await refresh(true);
     if(maintenance){
-      const job=state?.jobs?.find(j=>j.id===data.id)||pendingUpdateJob||result.job;
+      const job=[...(state?.jobs||[]),...(state?.update_queue||[])].find(j=>j.id===data.id)||pendingUpdateJob||result.job;
       maintenanceFeedback(refreshed?"":"Request accepted. Status is temporarily unavailable; refresh to check progress.");
       if($("maintenance").hidden!==false)showPage("maintenance");
-      renderReleaseCatalog();$("update-"+updateComponent(job))?.scrollIntoView?.({block:"nearest"});
+      renderReleaseCatalog();if(job)$("update-"+updateComponent(job))?.scrollIntoView?.({block:"nearest"});
     }else if(["jobs","providers"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
       showPage(data.action==="install"||(!state.instance_id&&["configure","configure-features","configure-budget"].includes(data.action))?"setup":"overview");
     }
@@ -1153,7 +1193,7 @@ if(!location.pathname.startsWith("/recovery")&&"serviceWorker" in navigator)navi
 let pollAt=Date.now();
 setInterval(()=>{
   if(document.hidden||!token)return;
-  const active=state?.jobs?.some(j=>!terminal.has(j.status));
+  const active=hasPendingOperation();
   const interval=active?10000:state?.power==="running"?30000:60000;
   if(Date.now()-pollAt>=interval){pollAt=Date.now();void refresh();}
 },5000);

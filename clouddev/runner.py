@@ -477,7 +477,7 @@ class Workspace:
 
 def step(state, workspace, now):
     """One bounded reconciliation step. May perform at most a few AWS calls."""
-    from clouddev.state import active, meter, iso, checksum, schedule_backup
+    from clouddev.state import active, meter, iso, checksum, schedule_backup, promote_update
     from clouddev.features import desired, effective, DEFAULT
     out = copy.deepcopy(state)
     instance = workspace.owned_instances()
@@ -525,6 +525,10 @@ def step(state, workspace, now):
         if job and job["status"] == "running" and job["action"] not in {"update-backend","rollback-backend","update-infrastructure","rollback-infrastructure","configure-infrastructure"}:
             active(out).update(status="failed", step="scheduled-stop" if scheduled else "runtime-limit", error="Scheduled stop reached" if scheduled else "Runtime allowance reached")
         return out
+    # The stop/runtime guards above always run first. Promote just one persisted
+    # approved update, then let the ordinary worker/updater handle it.
+    if not active(out) and out.get("update_queue"):
+        return promote_update(out,now)
     job = active(out)
     if job:out.pop("idle_since",None)
     if not job:

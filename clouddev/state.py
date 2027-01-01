@@ -46,7 +46,141 @@ def active(state):
 
 
 def find_job(state, job_id):
-    return next((j for j in state["jobs"] if j["id"] == job_id), None)
+    return next((j for j in [*state["jobs"], *state.get("update_queue", [])] if j["id"] == job_id), None)
+
+
+# Keep waiting updates outside jobs: deployed older immutable updaters only
+# understand a single nonterminal job. The runner promotes exactly one at a time.
+QUEUE_ACTIONS = {"update-controller", "update-backend", "update-tool"}
+MAX_UPDATE_QUEUE = 6
+QUEUE_MAX_AGE = 24 * 3600
+
+
+def update_queue_supported(state):
+    runner = state.get("release_runtime", {}).get("runner", {})
+    recorded = state.get("backend_versions", {}).get("runner")
+    return runner.get("update_queue_protocol") == 1 and (not recorded or recorded == runner.get("lambda_version"))
+
+
+def update_component(job):
+    action = job.get("action")
+    proposed = job.get("proposed") or {}
+    return proposed.get("component") if action == "update-backend" else proposed.get("tool") if action == "update-tool" else "controller" if action == "update-controller" else None
+
+
+def validate_queue_request(state, request_id, digests, actor):
+    if not valid_job_id(request_id) or not isinstance(digests, list) or not 1 <= len(digests) <= MAX_UPDATE_QUEUE or any(not isinstance(d,str) or not re.fullmatch(r"[0-9a-f]{64}",d) for d in digests) or len(set(digests)) != len(digests):
+        raise ValueError("Choose 1–6 distinct immutable software releases")
+    prior = next((r for r in state.get("update_queue_receipts",[]) if r["id"] == request_id), None)
+    if prior:
+        if prior["actor"] != actor or prior["digests"] != digests:
+            raise ValueError("Request ID already used")
+        return prior
+    if find_job(state, request_id):
+        raise ValueError("Request ID already used")
+    if not update_queue_supported(state):
+        raise ValueError("Install the queue-capable API and lifecycle worker first")
+    if state.get("stop_requested") or (active(state) and active(state)["action"] not in QUEUE_ACTIONS):
+        raise ValueError("Finish the current non-software operation first")
+    if len(state.get("update_queue",[])) + len(digests) > MAX_UPDATE_QUEUE:
+        raise ValueError("Software update queue is full")
+    return None
+
+
+def queue_results(state, receipt):
+    ids = receipt["jobs"]
+    return [job for jid in ids if (job := find_job(state,jid)) is not None]
+
+
+def release_already_installed(state, action, proposal):
+    if action=="update-controller":
+        return state.get("controller_release")==proposal["digest"]
+    if action=="update-tool":
+        current=state.get("tool_versions",{}).get(proposal["tool"])
+        if proposal["tool"]=="codex":current=state.get("diagnostics",{}).get("codex_version") or current
+        return current==proposal["tool_version"]
+    component=proposal["component"]
+    observed=state.get("release_runtime",{}).get(component,{})
+    recorded=state.get("backend_versions",{}).get(component)
+    if observed.get("version")==proposal["version"] and (not recorded or observed.get("lambda_version")==recorded):
+        return True
+    return bool(recorded and any(j["status"]=="succeeded" and j["action"]=="update-backend"
+        and j.get("target_version")==recorded and j["proposed"]==proposal for j in state["jobs"]))
+
+
+def queue_releases(state, request_id, digests, actor, verified, now):
+    prior = validate_queue_request(state, request_id, digests, actor)
+    if prior:
+        return state, queue_results(state,prior)
+    if [v["digest"] for v in verified] != digests:
+        raise ValueError("Verified releases do not match the request")
+    pending = [*state.get("update_queue",[])]
+    if active(state):pending.append(active(state))
+    components = {update_component(j) for j in pending}
+    out = copy.deepcopy(state)
+    created=[]
+    for proposal in verified:
+        if "infrastructure" in proposal:
+            raise ValueError("Infrastructure settings require a separate reviewed plan")
+        action = "update-backend" if "component" in proposal else "update-tool" if "tool" in proposal else "update-controller"
+        component = update_component({"action":action,"proposed":proposal})
+        if component in components:
+            raise ValueError("An update for this component is already pending")
+        components.add(component)
+        jid = "uq-" + checksum([request_id,proposal["digest"]])[:40]
+        if find_job(state,jid):raise ValueError("Request ID already used")
+        # Reuse all ordinary release-plan validations/approval invariants in
+        # isolation; only the fully approved job is persisted in the queue.
+        isolated={**out,"jobs":[],"update_queue":[]}
+        staged,job=new_request(isolated,action,jid,actor,proposal,now)
+        approved=active(approve(staged,jid,job["plan_digest"],actor,False,now))
+        if release_already_installed(out,action,proposal):
+            continue
+        approved.update(step="waiting-for-turn",queued_at=iso(now),queue_request=request_id)
+        created.append(approved)
+    # FIFO across requests; update the API and runner before reloading the
+    # controller in a bulk request. Tools never start a stopped workspace.
+    order={"api":0,"runner":1,"opencode":2,"code-server":3,"codex":4,"controller":5}
+    created.sort(key=lambda j:order[update_component(j)])
+    out.setdefault("update_queue",[]).extend(created)
+    receipt={"id":request_id,"actor":actor,"digests":digests,"jobs":[j["id"] for j in created]}
+    out["update_queue_receipts"]=[receipt,*out.get("update_queue_receipts",[])][:30]
+    while len(out["jobs"])>1 and len(canonical(out).encode())>260000:
+        # The one executing job must never be pruned.
+        if out["jobs"][-1]["status"] not in TERMINAL:break
+        out["jobs"].pop()
+    if len(canonical(out).encode())>260000:raise ValueError("Update queue exceeds state size limit")
+    return out, created
+
+
+def add_job_history(state, job):
+    state["jobs"]=[job,*state["jobs"]][:50]
+    while len(state["jobs"])>1 and len(canonical(state).encode())>260000 and state["jobs"][-1]["status"] in TERMINAL:
+        state["jobs"].pop()
+
+
+def promote_update(state, now):
+    if active(state) or state.get("stop_requested") or not state.get("update_queue"):
+        return state
+    out=copy.deepcopy(state)
+    job=out["update_queue"].pop(0)
+    age=(now-datetime.fromisoformat(job["queued_at"])).total_seconds()
+    valid=(job["action"] in QUEUE_ACTIONS and job["status"]=="queued" and job.get("approved_by")==job.get("actor")
+           and job["plan_digest"]==checksum(job["plan"]) and job["plan"]["proposed"]==job["proposed"]
+           and job["plan"]["id"]==job["id"] and job["plan"]["action"]==job["action"]
+           and job["plan"]["config_revision"]==job["config_revision"]==out["config_revision"]
+           and job["plan"]["instance_id"]==job["instance_id"]==out["instance_id"]
+           and 0<=age<=QUEUE_MAX_AGE)
+    if not valid:
+        job.update(status="failed",step="stale-plan",error="Queued update expired or workspace configuration changed",completed=iso(now))
+    elif job["action"]=="update-tool" and (not out["instance_id"] or out.get("power")!="running"):
+        job.update(status="failed",step="workspace-stopped",error="Start the workspace and queue this tool again",completed=iso(now))
+    else:
+        # Preserve original queued_at/approved_at. Start the existing worker's
+        # bounded preparation timer only when the job reaches the front.
+        job.update(created=iso(now),step="approved")
+    add_job_history(out,job)
+    return out
 
 
 def valid_job_id(value):
@@ -59,13 +193,15 @@ def new_request(state, action, job_id, actor, proposed, now):
     if action=="configure-features" and isinstance(proposed,dict):
         from clouddev.features import desired as current_features
         proposed={**{k:current_features(state)[k] for k in ("docker","sizing_advice")},**proposed}
+    if any(r["id"]==job_id for r in state.get("update_queue_receipts",[])):
+        raise ValueError("Request ID already used")
     prior = find_job(state, job_id)
     if prior:
         if prior["action"] == action and prior["actor"] == actor and prior["proposed"] == proposed:
             return state, prior
         raise ValueError("Request ID already used")
-    if active(state) or state.get("stop_requested"):
-        raise ValueError("Another operation or emergency stop is active")
+    if active(state) or state.get("update_queue") or state.get("stop_requested"):
+        raise ValueError("Another operation, queued update or emergency stop is active")
     if action == "install" and state["instance_id"]:
         raise ValueError("A workspace already exists")
     if action in {"start", "stop", "destroy-workspace", "backup", "pair-tailscale"} and not state["instance_id"]:
@@ -211,6 +347,13 @@ def approve(state, job_id, digest, actor, confirm, now):
 
 
 def cancel(state, job_id):
+    if any(j["id"]==job_id for j in state.get("update_queue",[])):
+        out=copy.deepcopy(state)
+        job=next(j for j in out["update_queue"] if j["id"]==job_id)
+        out["update_queue"].remove(job)
+        job.update(status="cancelled",step="cancelled")
+        add_job_history(out,job)
+        return out
     job = active(state)
     if not job or job["id"] != job_id or (job["status"] not in {"queued", "awaiting-approval"} and not
             (job["action"] in {"update-backend","rollback-backend"} and job["step"] in {"prepare","publish","health-check"})):
@@ -252,7 +395,7 @@ def request_stop(state, actor, now):
 
 def schedule_backup(state, now):
     """Explicit opt-in policy. Never auto-delete snapshots or start compute."""
-    if active(state) or state.get("stop_requested") or not state.get("instance_id") or state.get("power")!="stopped":
+    if active(state) or state.get("update_queue") or state.get("stop_requested") or not state.get("instance_id") or state.get("power")!="stopped":
         return state
     period=state["config"].get("backup_interval_hours",0)
     if not period or len(state["snapshots"])>=state["config"].get("backup_limit",7):

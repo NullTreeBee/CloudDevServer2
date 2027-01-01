@@ -208,6 +208,17 @@ class ReleaseStore:
 
     def listed(self,digest):
         entries,assets=self._catalog()
+        return self._listed(entries,assets,digest)
+
+    def listed_many(self,digests):
+        # Single immutable catalogue snapshot, bounded concurrency; queue state
+        # is written only once every selected package verifies successfully.
+        from concurrent.futures import ThreadPoolExecutor
+        entries,assets=self._catalog()
+        with ThreadPoolExecutor(max_workers=min(3,len(digests))) as pool:
+            return list(pool.map(lambda digest:self._listed(entries,assets,digest),digests))
+
+    def _listed(self,entries,assets,digest):
         entry=next((e for e in entries if e["digest"]==digest),None)
         if entry is None:raise ValueError("Release no longer in the immutable catalogue")
         bundle=self.source.bundle(assets,digest+".json")

@@ -22,7 +22,7 @@ function deferred(){let resolve;const promise=new Promise(r=>{resolve=r;});retur
 async function test(){
  const state={jobs:[],instance_id:null},waiting=deferred(),statuses=[waiting.promise,Promise.resolve({jobs:[{id:"review",action:"update-backend",status:"awaiting-approval"}]})];
  let statusCalls=0;const messages=[],pages=[],calls=[],nodes=new Map();
- const ctx=vm.createContext({state,token:"token",redirecting:false,freshSession:false,refreshInFlight:null,busy:false,pendingUpdateJob:null,
+ const ctx=vm.createContext({state,token:"token",redirecting:false,freshSession:false,refreshInFlight:null,busy:false,pendingUpdateJob:null,pendingQueueJobs:[],terminal:new Set(["succeeded","failed","cancelled"]),
   updateActions:new Set(["update-backend","update-controller"]),updateComponent:()=>"runner",notice:()=>{},render:()=>{},renderReleaseCatalog:()=>{},refreshUsage:()=>{},
   maintenanceFeedback:(...args)=>messages.push(args),showPage:x=>pages.push(x),authScreen:()=>{},
   $:id=>{if(!nodes.has(id))nodes.set(id,{scrollIntoView(){},append(){}});return nodes.get(id);},
@@ -40,6 +40,12 @@ async function test(){
  ctx.api=async()=>{throw Error("Fresh sign-in required");};
  await vm.runInContext('mutate("catalog-release",{id:"second",digest:"test"})',ctx);
  assert.deepEqual(messages.at(-1),["Fresh sign-in required",true,true,true]);
+ assert.equal(ctx.busy,false);
+ const batch=[{id:"waiting-api",action:"update-backend",status:"queued",step:"waiting-for-turn"}];
+ ctx.api=async(path,data)=>path==="catalog-release"?{jobs:batch,accepted:true}:{jobs:[],update_queue:batch};
+ await vm.runInContext('mutate("catalog-release",{id:"batch-request",digests:["a"],confirm:true})',ctx);
+ assert.equal(ctx.state.update_queue[0].id,"waiting-api");
+ assert.equal(ctx.pendingQueueJobs[0].id,"waiting-api");
  assert.equal(ctx.busy,false);
  console.log("Update submission, polling race and inline reauthentication contract passed");
 }

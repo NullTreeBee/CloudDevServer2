@@ -49,7 +49,7 @@ def body_object(event):
 
 def route(event, store, default, client_id, now, region, secure_parameters=None, installation=None, releases=None, metrics=None, runtime=None):
     from clouddev.config import WorkspaceConfig
-    from clouddev.state import new_request, approve, cancel, request_stop, active
+    from clouddev.state import new_request, approve, cancel, request_stop, find_job, update_queue_supported, validate_queue_request, queue_releases, queue_results
     from clouddev.store import Conflict
     method = event.get("requestContext", {}).get("http", {}).get("method")
     path = event.get("rawPath")
@@ -61,7 +61,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if method == "GET" and path == "/api/status":
             if runtime:
                 state={**state,"release_runtime":{**state.get("release_runtime",{}),"api":runtime}}
-            return error_response(200, state)
+            return error_response(200, {**state,"update_queue_supported":update_queue_supported(state)})
         if method=="GET" and path=="/api/catalog":
             if releases is None:return error_response(503,{"error":"Release catalogue unavailable"})
             return error_response(200,{"entries":releases.catalog()})
@@ -119,6 +119,14 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             return error_response(202, {"job": job})
         if path == "/api/catalog-release":
             if releases is None:raise ValueError("Release support unavailable")
+            if set(data)=={"id","digests","confirm"}:
+                if data["confirm"] is not True:raise ValueError("Confirm the selected software updates")
+                prior=validate_queue_request(state,data["id"],data["digests"],actor)
+                if prior:return error_response(202,{"jobs":queue_results(state,prior),"accepted":True})
+                verified=releases.listed_many(data["digests"])
+                updated,jobs=queue_releases(state,data["id"],data["digests"],actor,verified,now)
+                if updated!=state:store.write(state,updated)
+                return error_response(202,{"jobs":jobs,"accepted":True})
             if set(data)!={"id","digest"}:raise ValueError("Invalid catalog request")
             verified=releases.listed(data["digest"]);job_id=data["id"]
             if "infrastructure" in verified:
@@ -199,7 +207,7 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
         if path == "/api/cancel":
             if set(data) != {"id"}:
                 raise ValueError("Invalid cancellation")
-            pending=active(state)
+            pending=find_job(state,data["id"])
             store.write(state, cancel(state, data["id"]))
             if pending and pending["action"] in {"pair-tailscale","configure-providers"} and secure_parameters:
                 try:
