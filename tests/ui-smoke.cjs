@@ -82,7 +82,7 @@ const server=http.createServer(async(req,res)=>{
   await page.getByRole("button",{name:"Overview"}).click();
   await page.getByRole("button",{name:"Approve plan"}).waitFor();
   await page.getByRole("button",{name:"Approve plan"}).click();
-  await page.getByText("queued · accepted").first().waitFor();
+  await page.getByText("Waiting to start").first().waitFor();
   assert.equal(calls[0].config.instance_type,"t3.medium");
   assert.equal(calls[1].digest,"test-digest");
   // Simulate the reviewed operation completing and a settings page refresh.
@@ -102,7 +102,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(calls[2].config.max_parallel_agents,1);
   assert.equal(calls[2].config.vscode,false);
   await page.getByRole("button",{name:"Approve plan"}).click();
-  await page.getByText("queued · accepted").first().waitFor();
+  await page.getByText("Waiting to start").first().waitFor();
   state.jobs=[];state.config_revision=2;state.features=calls[2].config;state.features_applied=state.features;
   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
   await page.locator("nav").getByRole("button",{name:"Workspace",exact:true}).click();
@@ -135,7 +135,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal((await runner.innerText()).includes(releases[2].digest),true);
   await runner.getByText("Technical details",{exact:true}).click();
   await runner.getByRole("button",{name:"Install update",exact:true}).click();
-  await runner.getByText("Queued",{exact:true}).waitFor();
+  await runner.getByText("Waiting to start",{exact:true}).waitFor();
   assert.equal(calls.at(-1).digest,"release-plan");
   state.jobs[0].status="running";state.jobs[0].step="health-check";
   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));

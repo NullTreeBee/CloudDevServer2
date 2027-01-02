@@ -132,7 +132,7 @@ function setupJobStatus(job){
 function renderJob(job,controls,context=""){
   if(updateActions.has(job.action))return renderUpdateJob(job,controls,false);
   const box=element("div","","job"),component=job.proposed?.component,setup=context==="setup";
-  box.append(element("h3",setup&&setupJobNames[job.action]?setupJobNames[job.action][0]:(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",setup?setupJobStatus(job):job.action==="configure"&&job.status==="awaiting-approval"?"Ready to review":job.status+" · "+job.step));
+  box.append(element("h3",setup&&setupJobNames[job.action]?setupJobNames[job.action][0]:(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",setup||["queued","awaiting-approval"].includes(job.status)?setupJobStatus(job):job.status+" · "+job.step));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
     const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+(job.plan.current[k]??"—")+" → "+v).join("\n"):"";
@@ -634,7 +634,7 @@ function updateStatus(job){
   const rollback=job.action.startsWith("rollback");
   const settings=job.action==="configure-infrastructure";
   if(job.status==="awaiting-approval")return rollback?"Confirm rollback":settings?"Review settings":"Ready to install";
-  if(job.status==="queued")return job.step==="waiting-for-turn"?"Queued · waiting for its turn":"Queued";
+  if(job.status==="queued")return "Waiting to start";
   if(job.status==="running")return ({prepare:"Preparing update",publish:"Publishing candidate", "health-check":"Checking new version", "switch-alias":"Activating new version", "updating-tool":"Updating workspace tool"})[job.step]||"Applying changes";
   if(job.status==="succeeded")return rollback?"Rollback complete":settings?"Settings updated":"Update complete";
   if(job.status==="failed")return rollback?"Rollback failed":settings?"Settings update failed":"Update failed";
@@ -665,7 +665,7 @@ function renderUpdateJob(job,controls,inline=true){
   }else if(job.status==="running"||job.status==="queued"){
     const target=proposal.tool_version||proposal.version;
     if(target&&!rollback)box.append(element("p","Version "+target));
-    box.append(element("p","You can leave this screen while the operation runs."));
+    box.append(element("p",job.status==="queued"?"This will start automatically when the updater is ready. You can close the app and check back later.":"You can close the app and check back later."));
   }else if(job.status==="succeeded"&&proposal.version&&!rollback&&!infra){
     box.append(element("p","Version "+(proposal.tool_version||proposal.version)));
   }
@@ -681,7 +681,7 @@ function renderUpdateJob(job,controls,inline=true){
     cancel.onclick=()=>mutate("cancel",{id:job.id});
     row.append(approve,cancel);box.append(row);
   }else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)&&job.status==="running"))){
-    const row=element("div","","actions"),cancel=element("button",job.step==="waiting-for-turn"?"Remove from queue":"Cancel","quiet");
+    const row=element("div","","actions"),cancel=element("button",job.step==="waiting-for-turn"?"Cancel update":"Cancel","quiet");
     cancel.disabled=busy;cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(cancel);box.append(row);
   }
   // Raw digests and machine-oriented status are useful for troubleshooting,
@@ -721,7 +721,7 @@ function latestByComponent(items){
 function submitUpdateQueue(items){
   if(!items.length||busy)return;
   const lines=items.map(item=>(releaseLabels[item.component]||item.component)+" "+item.version);
-  if(!confirm("Queue these verified software updates?\n\n"+lines.join("\n")+"\n\nThey run one at a time, even if you close the controller. Save open work before updating workspace tools."))return;
+  if(!confirm((items.length===1?"Install this software update?":"Install these software updates?")+"\n\n"+lines.join("\n")+"\n\nUpdates start automatically and install one at a time, even if you close the app. Save open work before updating workspace tools."))return;
   mutate("catalog-release",{id:crypto.randomUUID(),digests:items.map(x=>x.digest),confirm:true});
 }
 function renderReleaseCatalog(){
@@ -747,14 +747,14 @@ function renderReleaseCatalog(){
   const all=$("update-all");all.hidden=!queueSupported;all.disabled=busy||catalogLoading||!queueAllowed||!queueChoices.length;
   all.textContent="Update all";all.onclick=()=>submitUpdateQueue(queueChoices);
   const help=$("update-queue-help");help.hidden=!queueSupported&&!available.length;
-  help.textContent=queueSupported?"Updates run one at a time, even when you leave this screen. Infrastructure settings require separate approval.":"Install the Management API and Lifecycle worker updates to enable the update queue.";
+  help.textContent=queueSupported?"Updates install automatically, one at a time, even if you close the app. You can come back here to check progress. Infrastructure settings require separate approval.":"Install the Management API and Lifecycle worker updates to enable automatic installation of multiple updates.";
   const status=$("catalog-status");
   if(catalogLoading)status.textContent="Checking for updates…";
   else if(catalogError)status.textContent="Unable to check for updates.";
   else if(catalogEntries===null)status.textContent="Check for available updates.";
   else if(!available.length)status.textContent=catalogEntries.length?"All listed releases are installed.":"No releases published yet.";
   else status.textContent=remaining.length+" update"+(remaining.length===1?"":"s")+" available";
-  if(waiting.length)status.textContent+=" · "+waiting.length+" queued";
+  if(waiting.length)status.textContent+=" · "+waiting.length+" waiting to start";
   if(activeOperation&&!active.some(j=>updateActions.has(j.action))&&remaining.length)status.textContent+=" · Another operation is active.";
   const latestFor=name=>active.find(j=>updateComponent(j)===name)||allJobs.find(j=>updateActions.has(j.action)&&updateComponent(j)===name);
   const currentJobs=components.map(latestFor);
@@ -783,7 +783,7 @@ function renderReleaseCatalog(){
       for(const item of choices){
         const choice=element("div","","update-choice");choice.append(element("span","Available "+item.version));
         if(queueSupported&&softwareQueueEligible(item)){
-          const b=element("button",job?.status==="failed"?"Queue retry":"Queue update","primary");
+          const b=element("button",job?.status==="failed"?"Retry update":"Install update","primary");
           b.disabled=busy||catalogLoading||!queueAllowed;b.onclick=()=>submitUpdateQueue([item]);choice.append(b);
         }else if(queueSupported&&name!=="infrastructure"){
           choice.append(element("span","Start workspace and enable tool","update-state"));
@@ -1167,14 +1167,49 @@ async function refresh(afterCurrent=false) {
   })().finally(()=>{refreshInFlight=null;});
   return refreshInFlight;
 }
+function operationName(job){
+  const action=job?.action;
+  const component=updateActions.has(action)?releaseLabels[updateComponent(job)]:null;
+  if(component)return component+(action.startsWith("rollback")?" rollback":action==="configure-infrastructure"?" change":" update");
+  return ({
+    install:"Workspace installation",start:"Workspace startup",stop:"Workspace shutdown",
+    configure:"Workspace settings change","configure-recommended":"Recommended setup",
+    "configure-budget":"Budget alert change","configure-features":"Developer tool settings change",
+    backup:"Workspace backup","destroy-workspace":"Workspace compute removal",restore:"Backup restoration",
+    "pair-tailscale":"Tailscale connection","configure-providers":"AI provider configuration",
+    "discover-models":"Model discovery",diagnose:"Workspace health check","install-codex":"Codex setup",
+    "install-hub":"Development Hub setup","schedule-stop":"Automatic stop scheduling",
+    "cancel-scheduled-stop":"Automatic stop cancellation","delete-backup":"Backup deletion",
+    "delete-retained-volume":"Retained disk deletion"
+  })[action]||actions[action]||"Operation";
+}
+function operationFeedback(path,data,result,previous){
+  if(path==="stop-now")return "Workspace shutdown requested. You can close the app and check back to confirm the server has stopped.";
+  if(Array.isArray(result.jobs)){
+    if(!result.jobs.length)return "No new updates were scheduled.";
+    const names=result.jobs.map(job=>releaseLabels[updateComponent(job)]||operationName(job)).join(", ");
+    return result.jobs.length===1?names+" update scheduled. It will install automatically when the updater is ready. You can close the app and check back later.":"Updates scheduled: "+names+". Updates install automatically, one at a time. You can close the app and check back later.";
+  }
+  const job=result.job||previous||{action:data.action};
+  const name=operationName(job);
+  const status=result.job?.status||(path==="approve"?"queued":path==="cancel"?"cancelled":null);
+  if(status==="awaiting-approval")return name+" is ready to review. Review and approve it to continue.";
+  if(status==="queued")return name+" will begin automatically. You can close the app and check back later.";
+  if(status==="running")return name+" is in progress. You can close the app and check back later.";
+  if(status==="cancelled")return name+" was cancelled.";
+  if(status==="succeeded")return name+" completed.";
+  if(status==="failed")return name+" failed. Check the operation details.";
+  return name+" requested. Check the operation status for progress.";
+}
 async function mutate(path,data){
-  const maintenance=path==="catalog-release"||updateActions.has(data.action)||updateActions.has([...(state?.jobs||[]),...(state?.update_queue||[]),...pendingQueueJobs].find(j=>j.id===data.id)?.action)||!!pendingUpdateJob&&pendingUpdateJob.id===data.id;
+  const previous=[...(state?.jobs||[]),...(state?.update_queue||[]),...pendingQueueJobs,pendingUpdateJob].find(j=>j&&j.id===data.id);
+  const maintenance=path==="catalog-release"||updateActions.has(data.action)||updateActions.has(previous?.action);
   if(busy){if(maintenance)maintenanceFeedback("Another request is being submitted. Please wait.",false,true);return;}
   busy=true;
   if(maintenance){notice("");maintenanceFeedback(path==="catalog-release"?"Preparing update…":"Submitting request…");renderReleaseCatalog();}
   try{
     const result=await api(path,data);
-    if(!maintenance)notice("Request accepted. Updates continue even if you close this app.");
+    if(!maintenance)notice(operationFeedback(path,data,result,previous));
     // Use the returned reviewed plan immediately. A periodic status request
     // may already be in flight and may contain pre-mutation state.
     if(maintenance&&result.job){pendingUpdateJob=result.job;renderReleaseCatalog();}
@@ -1182,7 +1217,8 @@ async function mutate(path,data){
     const refreshed=await refresh(true);
     if(maintenance){
       const job=[...(state?.jobs||[]),...(state?.update_queue||[])].find(j=>j.id===data.id)||pendingUpdateJob||result.job;
-      maintenanceFeedback(refreshed?"":"Request accepted. Status is temporarily unavailable; refresh to check progress.");
+      const feedback=operationFeedback(path,data,result,previous);
+      maintenanceFeedback(!refreshed?feedback+" Current status is temporarily unavailable; refresh to check progress.":Array.isArray(result.jobs)||path==="cancel"?feedback:"");
       if($("maintenance").hidden!==false)showPage("maintenance");
       renderReleaseCatalog();if(job)$("update-"+updateComponent(job))?.scrollIntoView?.({block:"nearest"});
     }else if(["jobs","providers"].includes(path)&&state?.jobs?.some(j=>j.id===data.id&&j.status==="awaiting-approval")){
@@ -1230,7 +1266,7 @@ $("tailnet-apply").onclick=async()=>{
   const body={...input,id:tailnetPlan.id,confirm:true};
   clearTailnetPlan();tailnetMessage("Applying reviewed network changes…");
   const result=await tailnetRequest(body);
-  if(result){tailnetMessage(result.job?"Network prepared. Enrollment is queued. Revoke your temporary API token in Tailscale.":"Network prepared. Revoke your temporary API token. Install or start the workspace to continue.");await refresh(true);}
+  if(result){tailnetMessage(result.job?"Network prepared. The app will attempt to connect your workspace to Tailscale automatically. You can revoke your temporary API token in Tailscale now.":"Network prepared. Revoke your temporary API token. Install or start the workspace to continue.");await refresh(true);}
 };
 $("tailnet-cancel").onclick=()=>{clearTailnetPlan();tailnetMessage("Review cancelled. No changes applied.");};
 $("tailnet-disable").onclick=async()=>{
