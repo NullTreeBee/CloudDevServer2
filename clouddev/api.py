@@ -105,6 +105,9 @@ def route(event, store, default, client_id, now, region, secure_parameters=None,
             elif data.get("action") == "configure-infrastructure":
                 if set(data)!={"id","action","config"}:raise ValueError("Invalid infrastructure settings request")
                 proposed={"settings":proposed}
+            elif data.get("action") in {"reinstall-workspace", "factory-reset"}:
+                if set(data)!={"id","action"}:raise ValueError("Invalid reset request")
+                proposed=None
             elif data.get("action") == "configure-recommended":
                 if set(data)!={"id","action"}:raise ValueError("Invalid recommended setup request")
                 proposed=None

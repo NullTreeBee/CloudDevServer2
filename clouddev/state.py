@@ -10,10 +10,11 @@ import re
 from datetime import datetime, timezone
 
 # Actions available in the first independently deployable management plane.
-ACTIONS = frozenset({"install", "start", "stop", "configure", "configure-budget", "configure-features", "configure-recommended", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","discover-models","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"})
+RESET_ACTIONS = frozenset({"reinstall-workspace", "factory-reset"})
+ACTIONS = RESET_ACTIONS | frozenset({"install", "start", "stop", "configure", "configure-budget", "configure-features", "configure-recommended", "backup", "destroy-workspace", "pair-tailscale", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","diagnose","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","discover-models","install-codex","install-hub","schedule-stop","cancel-scheduled-stop"})
 MUTATIONS = frozenset(ACTIONS)
 TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
-APPROVAL_REQUIRED = frozenset({"install", "configure", "configure-budget", "configure-features", "configure-recommended", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","install-codex","install-hub"})
+APPROVAL_REQUIRED = RESET_ACTIONS | frozenset({"install", "configure", "configure-budget", "configure-features", "configure-recommended", "backup", "destroy-workspace", "restore", "update-controller", "rollback-controller", "update-backend", "rollback-backend", "update-tool","delete-backup","delete-retained-volume","configure-providers","update-infrastructure","rollback-infrastructure","configure-infrastructure","install-codex","install-hub"})
 
 
 def utc_now():
@@ -201,9 +202,39 @@ def recommended_setup_supported(state):
     return runner.get("setup_profile_protocol")==1 and (not recorded or recorded==runner.get("lambda_version"))
 
 
+def reset_supported(state):
+    runner = state.get("release_runtime", {}).get("runner", {})
+    recorded = state.get("backend_versions", {}).get("runner")
+    return runner.get("reset_protocol") == 1 and (not recorded or recorded == runner.get("lambda_version"))
+
+
+def reset_plan(state, action):
+    from clouddev.config import WorkspaceConfig, recommended_config
+    from clouddev.features import RECOMMENDED, desired
+    from clouddev.providers import initial
+    current = state["config"]
+    if action == "reinstall-workspace":
+        return {"config": current, "features": desired(state), "ai": state.get("ai", initial())}
+    defaults = recommended_config(WorkspaceConfig(region=current["region"], bedrock_region=current["bedrock_region"]).to_dict())
+    # A reset must not silently enlarge the existing cost/runtime allowance.
+    for key in ("budget_scope", "monthly_budget_usd", "ergo_monthly_budget_usd",
+                "max_session_hours", "monthly_runtime_hours"):
+        defaults[key] = current[key]
+    return {"config": WorkspaceConfig.from_dict(defaults).to_dict(), "features": dict(RECOMMENDED),
+            "ai": {**initial(), "concurrency": 1}}
+
+
 def new_request(state, action, job_id, actor, proposed, now):
     if action not in ACTIONS or not valid_job_id(job_id):
         raise ValueError("Unsupported action or request ID")
+    if action in RESET_ACTIONS:
+        if proposed is not None or not state.get("instance_id") or not state.get("volume_id"):
+            raise ValueError("An installed workspace is required")
+        if not reset_supported(state):
+            raise ValueError("Update the lifecycle worker before resetting")
+        if state.get("power") not in {"running", "stopped"}:
+            raise ValueError("Wait for the workspace to start or stop")
+        proposed = reset_plan(state, action)
     if action=="configure-recommended":
         if proposed is not None or state.get("instance_id") or state.get("power","absent")!="absent":
             raise ValueError("Recommended setup is available before installing a workspace")
@@ -241,6 +272,8 @@ def new_request(state, action, job_id, actor, proposed, now):
         proposed = validate(proposed)
         if state.get("instance_id") and state.get("power") not in {"running", "stopped"}:
             raise ValueError("Wait for the workspace to start or stop")
+    elif action in RESET_ACTIONS:
+        pass  # generated from current state, never supplied by the client
     elif action == "configure-recommended":
         # The candidate was generated above, not supplied by the client.
         pass
@@ -343,6 +376,9 @@ def new_request(state, action, job_id, actor, proposed, now):
             "retains_workspace_volume": True,
             "may_expire_logs":action in {"update-infrastructure","rollback-infrastructure","configure-infrastructure"},
         }
+        if action in RESET_ACTIONS:
+            job["plan"].update(volume_id=state["volume_id"], data_loss=True, disruption=True,
+                               retains_workspace_volume=True)
         job["plan_digest"] = checksum(job["plan"])
     out = copy.deepcopy(state)
     out["jobs"] = [job] + out["jobs"][:49]
@@ -359,12 +395,13 @@ def approve(state, job_id, digest, actor, confirm, now):
         raise ValueError("No pending plan")
     if (job["plan_digest"] != digest or checksum(job["plan"]) != digest
             or state["config_revision"] != job["config_revision"]
-            or state["instance_id"] != job["instance_id"]):
+            or state["instance_id"] != job["instance_id"]
+            or (job["action"] in RESET_ACTIONS and state.get("volume_id") != job["plan"].get("volume_id"))):
         raise ValueError("Plan no longer matches")
     age = (now - datetime.fromisoformat(job["created"])).total_seconds()
     if not 0 <= age <= 1800:
         raise ValueError("Plan expired")
-    if job["action"] in {"destroy-workspace", "restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"} and confirm is not True:
+    if job["action"] in RESET_ACTIONS | {"destroy-workspace", "restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"} and confirm is not True:
         raise ValueError("Explicit confirmation required")
     out = copy.deepcopy(state)
     target = active(out)

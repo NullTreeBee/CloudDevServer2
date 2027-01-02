@@ -180,6 +180,26 @@ class Workspace:
             TagSpecifications=[{"ResourceType":"volume", "Tags":[self.tag,
                 {"Key":"CloudDevJob","Value":job_id}]}])
 
+    def fresh_volume(self, job_id, size, create=True):
+        original = self.volume_info()
+        existing = self.ec2.describe_volumes(Filters=[
+            {"Name": f"tag:{INSTALLATION_TAG}", "Values": [self.installation]},
+            {"Name": "tag:CloudDevJob", "Values": [job_id]}])["Volumes"]
+        if len(existing) > 1:
+            raise ValueError("Ambiguous replacement volume")
+        if not existing and not create:
+            return None
+        volume = existing[0] if existing else self.ec2.create_volume(
+            AvailabilityZone=original["AvailabilityZone"], Size=size, Encrypted=True,
+            VolumeType="gp3", ClientToken=job_id,
+            TagSpecifications=[{"ResourceType":"volume", "Tags":[self.tag,
+                {"Key":"CloudDevJob","Value":job_id}]}])
+        if (volume["VolumeId"] == self.volume or not volume.get("Encrypted")
+                or volume["AvailabilityZone"] != original["AvailabilityZone"] or volume["Size"] != size
+                or self.tag not in volume.get("Tags", [])):
+            raise ValueError("Replacement volume ownership/encryption mismatch")
+        return volume
+
     def pair(self, instance_id, job_id, command_id=None):
         if command_id:
             try:
@@ -509,7 +529,7 @@ class Workspace:
 
 def step(state, workspace, now):
     """One bounded reconciliation step. May perform at most a few AWS calls."""
-    from clouddev.state import active, meter, iso, checksum, schedule_backup, promote_update
+    from clouddev.state import active, meter, iso, checksum, schedule_backup, promote_update, RESET_ACTIONS
     from clouddev.features import desired, effective, DEFAULT
     out = copy.deepcopy(state)
     instance = workspace.owned_instances()
@@ -519,9 +539,11 @@ def step(state, workspace, now):
     # Never adopt a resource created outside an in-flight install. A failed install
     # can resume when its job is still active; unrelated tagged hosts are refused.
     job = active(out)
+    resetting = bool(job and job["action"] in RESET_ACTIONS)
+    installing = bool(job and (job["action"] == "install" or resetting and job.get("reset_phase") == "install"))
     if iid and iid != out["instance_id"]:
         tags = {t["Key"]: t["Value"] for t in instance.get("Tags", [])}
-        if not job or job["action"] != "install" or job["id"] != tags.get("CloudDevJob"):
+        if not installing or job["status"] != "running" or job["id"] != tags.get("CloudDevJob"):
             raise ValueError("Unexpected workspace identity; manual recovery required")
         out["instance_id"] = iid
     config = out["config"]
@@ -545,12 +567,30 @@ def step(state, workspace, now):
             workspace.ec2.stop_instances(InstanceIds=[iid])
             out["power"]="stopping"
             return out
-        if power=="stopping" or (not iid and job and job["action"]=="install" and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
+        if power=="stopping" or (resetting and iid and job.get("reset_phase")=="destroy" and job.get("step")=="terminating") or (resetting and power=="shutting-down") or (not iid and installing and job["status"]=="running" and (out.get("instance_id") or (now-datetime.fromisoformat(out["stop_requested"]["at"])).total_seconds()<180)):
             return out
-        if job and job["action"] in {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","install-hub","configure-features","schedule-stop","cancel-scheduled-stop"}:
+        if resetting and job["status"] == "running" and job.get("reset_phase") == "clear-credentials":
+            # Complete the bounded credential cleanup even when stopping;
+            # do not launch a replacement server.
+            try:
+                workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/provider-credentials")
+            except Exception as exc:
+                if getattr(exc, "response", {}).get("Error", {}).get("Code") != "ParameterNotFound":
+                    job.update(error="Stopped before old AI credential cleanup; reconnect providers with new credentials")
+        if resetting and job["status"] == "running" and job.get("reset_phase") == "prepare":
+            replacement = workspace.fresh_volume(job["id"], job["proposed"]["config"]["workspace_gb"], create=False)
+            if replacement:
+                out["retained_volumes"] = list(dict.fromkeys([replacement["VolumeId"], *out.get("retained_volumes", [])]))
+        if resetting and not iid and job.get("reset_phase") == "destroy":
+            # If termination already happened, clear old identity; the original
+            # disk remains the active workspace for a subsequent install.
+            out["instance_id"] = None
+            for key in ("tailnet_dns", "tailscale_auto_attempt", "features_applied", "feature_policy_ready", "tool_versions", "hub_version"):
+                out.pop(key, None)
+        if job and job["action"] in RESET_ACTIONS | {"install","start","pair-tailscale","stop","configure-providers","update-tool","install-codex","install-hub","configure-features","schedule-stop","cancel-scheduled-stop"}:
             clean_pair()
             active(out).update(status="cancelled" if job["status"] in {"queued","awaiting-approval"} else "failed",
-                step="emergency-stop",error="Stopped at operator request")
+                step="emergency-stop",error=job.get("error") or "Stopped at operator request")
         out.pop("stop_requested",None)
         out.pop("stop_at",None)
         return out
@@ -674,6 +714,7 @@ def step(state, workspace, now):
             if (checksum(job["plan"]) != job["plan_digest"]
                     or job["config_revision"] != out["config_revision"]
                     or job["instance_id"] != out["instance_id"] or not job.get("approved_by")
+                    or (resetting and out.get("volume_id") != job["plan"].get("volume_id"))
                     or (now - datetime.fromisoformat(job["created"])).total_seconds() > 1800):
                 job.update(status="failed", step="stale-plan", error="Plan no longer valid")
                 if job["action"]=="configure-providers" and job["proposed"]["rotate"]:
@@ -682,10 +723,49 @@ def step(state, workspace, now):
                 return out
         if job["action"]=="install" and workspace.env.get("BUDGET_MANAGED")=="true":
             out["budget_approved"]=True
+        if resetting:
+            if limit:
+                job.update(status="failed", step="runtime-limit", error="Monthly runtime allowance reached; workspace unchanged")
+                return out
+            job["reset_phase"] = "destroy"
         job.update(status="running", step="begin")
         return out  # persist before making side effects
     action = job["action"]
+    if resetting:
+        phase = job.get("reset_phase")
+        if phase == "prepare":
+            if iid or workspace.volume != job["plan"]["volume_id"]:
+                raise ValueError("Workspace changed during reset")
+            volume = workspace.fresh_volume(job["id"], job["proposed"]["config"]["workspace_gb"])
+            job["step"] = "creating-fresh-storage"
+            if volume["State"] == "error":
+                job.update(status="failed", step="failed", error="Fresh disk creation failed; previous disk retained")
+            elif volume["State"] == "available":
+                out["retained_volumes"] = list(dict.fromkeys([workspace.volume, *out.get("retained_volumes", [])]))
+                out["volume_id"] = volume["VolumeId"]
+                for name in ("config", "features", "ai"):
+                    out[name] = copy.deepcopy(job["proposed"][name])
+                out["config_revision"] += 1
+                out.pop("model_catalog", None)
+                # Persist the new disk and settings before launching anything.
+                job.update(reset_phase="clear-credentials" if workspace.env.get("RESET_PROVIDER_CREDENTIALS") == "true" else "install", step="begin")
+            return out
+        if phase == "clear-credentials":
+            try:
+                workspace.ssm.delete_parameter(Name=f"/clouddev2/{workspace.installation}/providers/provider-credentials")
+            except Exception as exc:
+                if getattr(exc, "response", {}).get("Error", {}).get("Code") != "ParameterNotFound":
+                    raise
+            job.update(reset_phase="install", step="begin", provider_finished=True)
+            return out
+        if phase not in {"destroy", "install"}:
+            raise ValueError("Invalid reset phase")
+        action = "destroy-workspace" if phase == "destroy" else "install"
     def done(message):
+        if resetting and action == "destroy-workspace":
+            job.update(reset_phase="prepare" if job["action"] == "factory-reset" else "install", step="begin")
+            return
+
         job.update(status="succeeded", step=message, completed=iso(now))
     def fail(message):
         job.update(status="failed", step="failed", error=message, completed=iso(now))
@@ -776,7 +856,7 @@ def step(state, workspace, now):
                         if result is False:out["hub_setup_error"]="Hub unavailable; retry from Workspace."
                         else:
                             out["hub_version"]=result;out.pop("hub_setup_error",None)
-                    if out.get("ai",{}).get("providers") and not job.get("provider_finished"):
+                    if (out.get("ai",{}).get("providers") or job["action"] == "factory-reset") and not job.get("provider_finished"):
                         success,command=workspace.configure_providers(iid,job["id"],{"config":out["ai"],"rotate":None},job.get("provider_command"))
                         job.update(provider_command=command,step="restoring-ai-settings")
                         if success is False or isinstance(success,str):
@@ -916,8 +996,14 @@ def step(state, workspace, now):
                 fail("Snapshot failed")
     elif action == "destroy-workspace":
         if not iid:
+            if resetting and (not job.get("reset_backup") or job["reset_backup"] not in out["snapshots"]):
+                fail("Original server disappeared before a verified backup; recover the retained workspace disk")
+                return out
+            if resetting and workspace.volume_info()["State"] != "available":
+                return out
             out["instance_id"] = None
             out.pop("tailnet_dns", None)
+            out.pop("tailscale_auto_attempt", None)
             out.pop("tool_versions",None)
             out.pop("hub_version",None)
             out.pop("feature_policy_ready",None)
@@ -939,6 +1025,12 @@ def step(state, workspace, now):
                 if snap["State"] == "error":
                     fail("Required backup failed")
             else:
+                if resetting and job.get("reset_backup") != snap["SnapshotId"]:
+                    job["reset_backup"] = snap["SnapshotId"]
+                    if snap["SnapshotId"] not in out["snapshots"]:
+                        out["snapshots"] = [snap["SnapshotId"]] + out["snapshots"]
+                    out["last_backup"] = iso(now)
+                    return out  # backup receipt must survive termination
                 volume = workspace.volume_info()
                 if volume["State"] == "in-use":
                     attachments = volume.get("Attachments", [])

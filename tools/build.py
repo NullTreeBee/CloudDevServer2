@@ -265,7 +265,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy("s3:GetObject",[sub("${Releases.Arn}/current.json"),sub("${Releases.Arn}/releases/*")])])
     env = {"INSTALLATION": ref("InstallationId"), "TABLE": ref("State"), "VOLUME": ref("WorkspaceDisk"),
            "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"), "BUDGET_MANAGED":"true"}
-    worker_env = {**env, "TAILSCALE_FEDERATION":"true", "BUDGET_EMAIL":ref("AdminEmail"), "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
+    worker_env = {**env, "TAILSCALE_FEDERATION":"true", "RESET_PROVIDER_CREDENTIALS":"true", "BUDGET_EMAIL":ref("AdminEmail"), "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
                   "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURE_DOCUMENT":ref("FeatureDocument"),"STANDARD_CREDITS":"true","IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId"),"UPDATER_FUNCTION":sub("clouddev2-${InstallationId}-updater")}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,
@@ -291,7 +291,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy("sns:Publish",ref("AgentNotifications")),policy("pricing:GetProducts","*"),
         policy("lambda:InvokeFunction",arn("lambda","function:clouddev2-${InstallationId}-updater")),
         policy("ssm:SendCommand", arn("ec2","instance/*"), {"StringEquals": {"ssm:resourceTag/CloudDevServer2": ref("InstallationId")}}),
-        policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage]),
+        policy("ssm:GetCommandInvocation", "*", region), policy("ssm:DeleteParameter",[pair_parameter,provider_stage,provider_credentials]),
         policy("ssm:PutParameter",pair_parameter),
         policy("sts:GetWebIdentityToken","*",{"ForAllValues:StringEquals":{"sts:IdentityTokenAudience":sub("api.tailscale.com/clouddev2-${InstallationId}")},"Null":{"sts:IdentityTokenAudience":"false"},"NumericLessThanEquals":{"sts:DurationSeconds":300},"StringEquals":{"sts:SubjectMode":"AWSIdentity"}}),
         policy(["budgets:ViewBudget","budgets:ModifyBudget"], [sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-cost-"+x) for x in ("total","bedrock")])])

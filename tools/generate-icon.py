@@ -36,7 +36,7 @@ d.rounded_rectangle((500,638,620,658),radius=10,fill=mint)
 
 def uri(size):
     out=io.BytesIO()
-    icon=image.resize((size,size),Image.Resampling.LANCZOS).quantize(colors=16, dither=Image.Dither.NONE)
+    icon=image.resize((size,size),Image.Resampling.LANCZOS).quantize(colors=7, dither=Image.Dither.NONE)
     icon.save(out,format="PNG",optimize=True,bits=4)
     return "data:image/png;base64,"+base64.b64encode(out.getvalue()).decode()
 
@@ -47,5 +47,5 @@ manifest["icons"]=[{"src":icons[size],"sizes":f"{size}x{size}","type":"image/png
 page=(ROOT/"index.html").read_text()
 page=re.sub(r'<link rel="(?:icon|apple-touch-icon)"[^>]*>\n?', "",page)
 page=page.replace('<link rel="manifest"',f'<link rel="icon" type="image/png" sizes="48x48" href="{icons[48]}">\n<link rel="apple-touch-icon" sizes="180x180" href="{icons[180]}">\n<link rel="manifest"',1)
-page=re.sub(r'<(?:span|img) class="logo"[^>]*(?:>⌘</span>|>)',f'<img class="logo" src="{icons[48]}" alt="" width="36" height="36">',page,count=1)
+page=re.sub(r'<(?:span|img) class="logo"[^>]*(?:>⌘</span>|>)','<img class="logo" alt="" width="36" height="36">',page,count=1)
 (ROOT/"index.html").write_text(page)

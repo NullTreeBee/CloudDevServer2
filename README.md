@@ -22,6 +22,7 @@ Tailscale pairing test has been performed. Keep V1 running unchanged.
   instructions, with a guided first-run checklist and private health diagnostics. No public EC2 ingress.
 - Monthly/session runtime protection, optional installation-scoped cost alerts (billing account scope is opt-in), and provider-agnostic
   AI configuration, managed token usage, and local rate controls.
+- Reviewed [reset and reinstall](docs/reinstall.md) operations: rebuild the server, factory-reset the workspace, or replace the entire installation from AWS CloudShell.
 - Manual and optional scheduled backups, compute-only destruction with required completed snapshot, restore to
   a new encrypted volume, plus explicit, reviewed deletion of retained disks
   and backups to manage storage costs.

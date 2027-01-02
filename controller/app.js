@@ -1,4 +1,6 @@
 const $ = id => document.getElementById(id);
+const logo=document.querySelector?.(".logo"),favicon=document.querySelector?.('link[rel="icon"]');
+if(logo&&favicon)logo.src=favicon.href;
 let config;
 const tokenKey = "cd2.session", oauthKey = "cd2.oauth", refreshKey = "cd2.refresh";
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
@@ -94,7 +96,7 @@ async function api(path,body,retried=false) {
   return result;
 }
 function element(tag,text,klass){const n=document.createElement(tag);n.textContent=text;if(klass)n.className=klass;return n;}
-const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-recommended":"Recommended setup","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
+const actions={install:"Install workspace",start:"Start workspace",stop:"Stop workspace",configure:"Update settings","configure-recommended":"Recommended setup","configure-budget":"Change budget alerts","configure-features":"Change optional features",backup:"Backup", "destroy-workspace":"Destroy compute","reinstall-workspace":"Reinstall server","factory-reset":"Factory reset","pair-tailscale":"Tailscale enrollment",restore:"Restore backup","update-controller":"Controller update","rollback-controller":"Controller rollback","update-backend":"Backend update","rollback-backend":"Backend rollback","update-tool":"Workspace tool update",diagnose:"Health check","install-codex":"Install or retry Codex","install-hub":"Install or update Development Hub","schedule-stop":"Schedule automatic stop","cancel-scheduled-stop":"Cancel scheduled stop","delete-backup":"Delete backup","delete-retained-volume":"Delete retained disk","configure-providers":"AI provider configuration","discover-models":"Discover provider models","update-infrastructure":"Infrastructure update","configure-infrastructure":"Infrastructure settings","rollback-infrastructure":"Infrastructure rollback"};
 const terminal=new Set(["succeeded","failed","cancelled"]);
 function hasPendingOperation(){return !!state?.update_queue?.length||!!state?.jobs?.some(j=>!terminal.has(j.status));}
 const setupJobNames={
@@ -133,6 +135,7 @@ function renderJob(job,controls,context=""){
   if(updateActions.has(job.action))return renderUpdateJob(job,controls,false);
   const box=element("div","","job"),component=job.proposed?.component,setup=context==="setup";
   box.append(element("h3",setup&&setupJobNames[job.action]?setupJobNames[job.action][0]:(actions[job.action]||job.action)+(component&&releaseLabels[component]?" · "+releaseLabels[component]:"")),element("p",setup||["queued","awaiting-approval"].includes(job.status)?setupJobStatus(job):job.status+" · "+job.step));
+  if(["reinstall-workspace","factory-reset"].includes(job.action)&&job.status==="running")box.append(element("p",job.reset_phase==="destroy"?"Backing up and removing the old server":job.reset_phase==="prepare"?"Preparing fresh storage":job.reset_phase==="clear-credentials"?"Clearing old AI credentials":"Installing and checking the replacement server"));
   if(job.error)box.append(element("p",job.error));
   if(controls&&job.status==="awaiting-approval"){
     const details=job.plan.proposed?Object.entries(job.plan.proposed).filter(([k,v])=>v!==job.plan.current[k]).map(([k,v])=>k+": "+(job.plan.current[k]??"—")+" → "+v).join("\n"):"";
@@ -140,6 +143,11 @@ function renderJob(job,controls,context=""){
       box.append(element("div","Current:\n"+JSON.stringify(job.plan.current,null,2)+"\n\nProposed:\n"+JSON.stringify(job.plan.proposed.config||job.plan.proposed.settings||job.plan.proposed,null,2),"changes"));
       if(job.action==="configure-providers")box.append(element("p","OpenCode may restart. The provider key is not included in the plan."));
       if(job.action.includes("infrastructure"))box.append(element("p","Shorter log retention may permanently expire older logs. The active workspace disk is not changed."));
+    }else if(["reinstall-workspace","factory-reset"].includes(job.action)){
+      const next=job.plan.proposed.config;
+      box.append(element("p","Server: "+job.plan.instance_id+" · Data disk: "+job.plan.volume_id));
+      box.append(element("p",job.action==="factory-reset"?"A fresh "+next.workspace_gb+" GiB encrypted disk, "+next.instance_type+" and recommended settings replace the current workspace. AI connections and local token counters reset. The old disk and backup remain recoverable and billed.":"Rebuild the server using "+next.instance_type+" and keep your workspace files, settings and AI connections."));
+      box.append(element("p","Save your work first. The server stops, takes a backup, replaces the system disk and starts again. Files saved outside the workspace disk are lost. Tailscale may need reconnecting. Runtime and budget limits still apply."));
     }else if(job.action==="configure-recommended"){
       const current=job.plan.current,next=job.plan.proposed,list=element("div","","configuration-review");
       const labels=[...fields.map(([,key,label])=>[key,label]),["budget_scope","Budget scope"],["monthly_budget_usd","Total monthly alert (USD)"],["ergo_monthly_budget_usd","Bedrock monthly alert (USD)"]];
@@ -188,7 +196,7 @@ function renderJob(job,controls,context=""){
     if(job.action==="restore")box.append(element("p","Restore to a new encrypted volume. The original disk is retained and billed."));
     if(job.action==="destroy-workspace")box.append(element("p","This destroys the instance and root disk after a backup. The separate workspace data volume is retained."));
     const row=element("div","","actions"), approve=element("button",setup&&setupJobNames[job.action]?setupJobNames[job.action][1]:"Approve plan","primary"),cancel=element("button","Cancel");
-    approve.disabled=busy;cancel.disabled=busy;approve.onclick=()=>{const destructive=["destroy-workspace","restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
+    approve.disabled=busy;cancel.disabled=busy;approve.onclick=()=>{const destructive=["reinstall-workspace","factory-reset","destroy-workspace","restore","delete-backup","delete-retained-volume","update-infrastructure","rollback-infrastructure","configure-infrastructure"].includes(job.action);if(destructive&&!confirm("Approve this operation? Review the resource and data-retention description first."))return;mutate("approve",{id:job.id,digest:job.plan_digest,confirm:destructive});};
     cancel.onclick=()=>mutate("cancel",{id:job.id});row.append(approve,cancel);box.append(row);
   } else if(controls&&(job.status==="queued"||(["update-backend","rollback-backend"].includes(job.action)&&["prepare","publish","health-check"].includes(job.step)))){
     const cancel=element("button","Cancel");cancel.disabled=busy;cancel.onclick=()=>mutate("cancel",{id:job.id});box.append(cancel);
@@ -1022,8 +1030,11 @@ function render(){
   renderReleaseCatalog();
   renderTailscaleGuide(live,power);
 
+  const resetRunner=state.release_runtime?.runner||{},resetReady=resetRunner.reset_protocol===1&&(!state.backend_versions?.runner||state.backend_versions.runner===resetRunner.lambda_version);
+  $("reset-requirements").hidden=resetReady;
+  $("reset-full-link").href="https://"+state.config.region+".console.aws.amazon.com/cloudshell/home?region="+state.config.region;
   document.querySelectorAll("[data-action]").forEach(b=>{
-    const a=b.dataset.action;b.disabled=!!live||busy||!!state.stop_requested||(a==="install"?!!state.instance_id||["pending","stopping"].includes(power):!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
+    const a=b.dataset.action;b.disabled=!!live||busy||!!state.stop_requested||(a==="install"?!!state.instance_id||["pending","stopping"].includes(power):!state.instance_id)||(a==="start"&&power!=="stopped")||(a==="stop"&&!["running","pending"].includes(power))||(["reinstall-workspace","factory-reset"].includes(a)&&(!resetReady||!["running","stopped"].includes(power)||!!state.update_queue?.length))||(a==="backup"&&power!=="stopped")||(["diagnose","install-codex","install-hub"].includes(a)&&power!=="running");
   });
   const flags=featureEffective();
   for(const node of document.querySelectorAll("[data-feature]"))node.hidden=!flags[node.dataset.feature];
@@ -1175,7 +1186,7 @@ function operationName(job){
     install:"Workspace installation",start:"Workspace startup",stop:"Workspace shutdown",
     configure:"Workspace settings change","configure-recommended":"Recommended setup",
     "configure-budget":"Budget alert change","configure-features":"Developer tool settings change",
-    backup:"Workspace backup","destroy-workspace":"Workspace compute removal",restore:"Backup restoration",
+    backup:"Workspace backup","destroy-workspace":"Workspace compute removal","reinstall-workspace":"Server reinstallation","factory-reset":"Workspace factory reset",restore:"Backup restoration",
     "pair-tailscale":"Tailscale connection","configure-providers":"AI provider configuration",
     "discover-models":"Model discovery",diagnose:"Workspace health check","install-codex":"Codex setup",
     "install-hub":"Development Hub setup","schedule-stop":"Automatic stop scheduling",
@@ -1194,6 +1205,7 @@ function operationFeedback(path,data,result,previous){
   const name=operationName(job);
   const status=result.job?.status||(path==="approve"?"queued":path==="cancel"?"cancelled":null);
   if(status==="awaiting-approval")return name+" is ready to review. Review and approve it to continue.";
+  if(status==="queued"&&["reinstall-workspace","factory-reset"].includes(job.action))return name+" will back up your workspace and rebuild it automatically. Check Activity for progress; you can close the app.";
   if(status==="queued")return name+" will begin automatically. You can close the app and check back later.";
   if(status==="running")return name+" is in progress. You can close the app and check back later.";
   if(status==="cancelled")return name+" was cancelled.";
