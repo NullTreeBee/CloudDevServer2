@@ -120,8 +120,8 @@ const server=http.createServer(async(req,res)=>{
   const runner=page.locator("#update-runner");
   await runner.getByRole("button",{name:"Review update"}).waitFor();
   assert.equal(await page.locator("#release-catalog>.update-row").count(),3);
-  await page.locator("#update-controller").getByText("Up to date",{exact:true}).waitFor();
-  await page.locator("#update-api").getByText("Up to date",{exact:true}).waitFor();
+  await page.locator("#update-controller").getByText("Installed",{exact:true}).waitFor();
+  await page.locator("#update-api").getByText("Installed",{exact:true}).waitFor();
   await runner.getByRole("button",{name:"Review update"}).click();
   await runner.getByRole("button",{name:"Install update",exact:true}).waitFor();
   // The plan may arrive during the request; it becomes actionable without
@@ -139,7 +139,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(calls.at(-1).digest,"release-plan");
   state.jobs[0].status="running";state.jobs[0].step="health-check";
   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
-  await runner.getByText("Checking new version",{exact:true}).waitFor();
+  await runner.getByText("Installing…",{exact:true}).waitFor();
   await page.setViewportSize({width:320,height:760});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await page.locator(".maintenance-details[open]").count(),0);

@@ -64,7 +64,7 @@ async function test(){
  assert.equal(vm.runInContext('operationFeedback("providers",{}, {job:{action:"configure-providers",status:"awaiting-approval"}})',ctx),"AI provider configuration is ready to review. Review and approve it to continue.");
  assert.equal(vm.runInContext('operationFeedback("jobs",{}, {job:{action:"start",status:"running"}})',ctx),"Workspace startup is in progress. You can close the app and check back later.");
  assert.equal(vm.runInContext('operationFeedback("catalog-release",{}, {jobs:[]})',ctx),"No new updates were scheduled.");
- assert.equal(vm.runInContext('operationFeedback("catalog-release",{}, {jobs:[{action:"update-backend",proposed:{component:"api"}}]})',ctx),"Management API update scheduled. It will install automatically when the updater is ready. You can close the app and check back later.");
+ assert.equal(vm.runInContext('operationFeedback("catalog-release",{}, {jobs:[{action:"update-backend",proposed:{component:"api"}}]})',ctx),"Management API update scheduled. Installation starts automatically. You can close the app and check back later.");
  assert.equal(ctx.busy,false);
  console.log("Update submission, polling race and inline reauthentication contract passed");
 }
