@@ -42,6 +42,12 @@ def download(url, maximum):
     return data
 
 
+def verify_controller_shell(page):
+    """Recognise both the branded controller and older pinned releases."""
+    if not any(title in page for title in (b"<title>Dev Workshop</title>", b"<title>Cloud Dev Server</title>")):
+        raise ValueError("Replacement controller shell not verified")
+
+
 def release(version=None):
     api = "https://api.github.com/repos/" + REPO
     repo = json.loads(download(api, 100000))
@@ -299,8 +305,7 @@ def run(plan, journal, data):
         plan["controller"] = outputs(new)["ControllerURL"]
         if not re.fullmatch(r"https://[a-z0-9]+\.execute-api\."+re.escape(region)+r"\.amazonaws\.com/?",plan["controller"]):
             raise ValueError("Unexpected replacement controller URL")
-        if b"Cloud Dev Server" not in download(plan["controller"], 200000):
-            raise ValueError("Replacement controller shell not verified")
+        verify_controller_shell(download(plan["controller"], 200000))
         advance("replacement-created")
     if plan["phase"] == "replacement-created":
         # Retained recovery state/cache remain intentionally. Never delete

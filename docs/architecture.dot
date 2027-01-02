@@ -1,5 +1,5 @@
 digraph CloudDevServer {
-  graph [bgcolor="#f8fafc", pad="0.3", rankdir=TB, nodesep="0.35", ranksep="0.50", fontname="DejaVu Sans", labelloc=t, label="CloudDevServer 2.0 · Implementation preview", fontsize=20];
+  graph [bgcolor="#f8fafc", pad="0.3", rankdir=TB, nodesep="0.35", ranksep="0.50", fontname="DejaVu Sans", labelloc=t, label="Dev Workshop · Implementation preview", fontsize=20];
   node [shape=box, style="rounded,filled", color="#cbd5e1", fillcolor="#ffffff", fontcolor="#0f172a", fontname="DejaVu Sans", fontsize=13, margin="0.2,0.12"];
   edge [color="#64748b", fontcolor="#475569", fontname="DejaVu Sans", fontsize=10, arrowsize=0.7];
   mobile [label="Phone / optional CLI", fillcolor="#0f172a", fontcolor="#ffffff", color="#0f172a"];

@@ -75,7 +75,7 @@ class AgentManager:
             self.loaded.clear();proc=self.proc
             threading.Thread(target=self.read,args=(proc,),daemon=True).start()
             try:
-                self.rpc("initialize",{"clientInfo":{"name":"clouddev2","title":"CloudDevServer2","version":"2.0.0"}},ensure=False)
+                self.rpc("initialize",{"clientInfo":{"name":"clouddev2","title":"Dev Workshop","version":"2.0.0"}},ensure=False)
                 self.send({"method":"initialized","params":{}})
             except Exception:
                 proc.terminate();proc.wait(timeout=5);raise

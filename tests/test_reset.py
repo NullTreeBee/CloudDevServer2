@@ -131,6 +131,12 @@ class ResetTests(unittest.TestCase):
 
 
 class FullReinstallTests(unittest.TestCase):
+    def test_controller_branding_keeps_legacy_release_compatibility(self):
+        reinstall.verify_controller_shell(b"<title>Dev Workshop</title>")
+        reinstall.verify_controller_shell(b"<title>Cloud Dev Server</title>")
+        with self.assertRaisesRegex(ValueError, "shell not verified"):
+            reinstall.verify_controller_shell(b"<title>Other service</title>")
+
     def test_wrong_account_cannot_resume(self):
         with patch.object(reinstall,"aws",return_value={"Account":"other"}) as command:
             with self.assertRaisesRegex(ValueError,"Wrong AWS account"):
@@ -184,7 +190,7 @@ class FullReinstallTests(unittest.TestCase):
         instance={"InstanceId":"i-old","State":{"Name":"stopped"}}
         volume={"VolumeId":"vol-a","Encrypted":True,"Attachments":[{"InstanceId":"i-old","State":"attached"}]}
         stack={"StackStatus":"CREATE_COMPLETE","Outputs":[{"OutputKey":"ControllerURL","OutputValue":"https://new.execute-api.eu-west-2.amazonaws.com/"}]}
-        with tempfile.TemporaryDirectory() as d, patch.object(reinstall,"aws",side_effect=aws),              patch.object(reinstall,"inventory",return_value=inventory), patch.object(reinstall.time,"sleep"),              patch.object(reinstall,"owned",return_value=([instance],[volume])),              patch.object(reinstall,"describe",side_effect=[stack,None,stack]),              patch.object(reinstall,"download",return_value=b"<title>Cloud Dev Server</title>") as health,              patch.object(reinstall,"purge_management") as purge, patch("builtins.print"):
+        with tempfile.TemporaryDirectory() as d, patch.object(reinstall,"aws",side_effect=aws),              patch.object(reinstall,"inventory",return_value=inventory), patch.object(reinstall.time,"sleep"),              patch.object(reinstall,"owned",return_value=([instance],[volume])),              patch.object(reinstall,"describe",side_effect=[stack,None,stack]),              patch.object(reinstall,"download",return_value=b"<title>Dev Workshop</title>") as health,              patch.object(reinstall,"purge_management") as purge, patch("builtins.print"):
             path=Path(d)/"journal"
             reinstall.run(plan,path,b"unused")
             self.assertEqual(json.loads(path.read_text())["phase"],"complete")
