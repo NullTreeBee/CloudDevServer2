@@ -526,5 +526,44 @@ assert.equal($("update-all").hidden,true);
 assert.ok(buttons(updateRow("api")).some(x=>x.textContent==="Review update"),"legacy installations retain the review operation");
 console.log("Bulk and individual queueing, pending components, cancellation and legacy fallback passed");
 
+// Studio shortcuts do not bypass the existing feature and DNS checks.
+const studio=(power,live=null)=>{
+  ctx.studioPower=power;ctx.studioLive=live;
+  vm.runInContext("renderOverviewStudio(studioPower,studioLive)",ctx);
+};
+state.instance_id="i-test";state.tailnet_dns="example.tail123.ts.net";
+state.features={opencode:true,vscode:false,files:true,hub:true};
+state.hub_version="test";
+studio("running");
+assert.equal($("workshop-hero")["data-state"],"running");
+assert.equal($("workshop-message").textContent,"Your workshop is open.");
+assert.equal($("overview-tools").hidden,false);
+const shortcutRows=()=>$("overview-tool-list").children;
+const shortcutNames=()=>shortcutRows().map(node=>walk(node).find(n=>n.tagName==="strong").textContent);
+assert.deepEqual(shortcutNames(),["OpenCode","Files","Development Hub","SSH details"]);
+assert.equal(shortcutRows()[0].href,"https://example.tail123.ts.net:8446/");
+assert.equal(shortcutRows()[0].rel,"noreferrer");
+shortcutRows().at(-1).onclick();
+assert.equal(pages.at(-1),"workspace");
+const firstShortcut=shortcutRows()[0];
+studio("running");
+assert.equal(shortcutRows()[0],firstShortcut,"polling preserves shortcut focus");
+studio("running",{action:"update-controller",status:"running"});
+assert.equal($("workshop-hero")["data-state"],"updating");
+studio("stopped");
+assert.equal($("workshop-hero")["data-state"],"stopped");
+assert.equal(shortcutRows().length,0,"stopped servers do not advertise available tools");
+studio("offline");
+assert.equal($("workshop-hero")["data-state"],"offline");
+assert.match($("overview-tools-hint").textContent,/unavailable/);
+state.hub_version=null;studio("running");
+assert.deepEqual(shortcutNames(),["OpenCode","Files","SSH details"]);
+state.tailnet_dns="https://unexpected.example";studio("running");
+assert.equal($("overview-tools").hidden,true);
+assert.equal(shortcutRows().length,0,"untrusted DNS cannot create a shortcut");
+state.instance_id=null;studio("absent");
+assert.equal($("workshop-hero")["data-state"],"absent");
+assert.equal($("overview-tools").hidden,true);
+console.log("Studio server state, feature-aware private shortcuts and offline status contract passed");
 
 require("./update-contract.cjs");
