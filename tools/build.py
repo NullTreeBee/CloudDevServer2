@@ -255,9 +255,11 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
     ddb = policy(["dynamodb:GetItem", "dynamodb:PutItem"], get("State", "Arn"),
         {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [ref("InstallationId")]}})
     github_release_token=arn("ssm","parameter/clouddev2/${InstallationId}/releases/github-token")
+    update_wake=sub("clouddev2-${InstallationId}-runner:live")
     r["ApiRole"] = role("lambda.amazonaws.com", [logs("api"),ddb,
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")), policy(["ssm:PutParameter","ssm:DeleteParameter"], [pair_parameter,provider_stage]),
         policy("s3:PutObject",sub("${Releases.Arn}/releases/*")),
+        policy("lambda:InvokeFunction",arn("lambda","function:clouddev2-${InstallationId}-runner:live")),
         policy("iam:GetOutboundWebIdentityFederationInfo","*"),
         policy(["ssm:GetParameter","ssm:PutParameter","ssm:DeleteParameter"],github_release_token),
         policy("budgets:ViewBudget",[sub("arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/clouddev2-${InstallationId}-cost-"+x) for x in ("total","bedrock")])])
@@ -267,7 +269,7 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
            "INITIAL_DISK_GB": "40", "ACCOUNT":ref("AWS::AccountId"), "RELEASE_BUCKET":ref("Releases"), "BUDGET_MANAGED":"true"}
     worker_env = {**env, "TAILSCALE_FEDERATION":"true", "RESET_PROVIDER_CREDENTIALS":"true", "BUDGET_EMAIL":ref("AdminEmail"), "SUBNET": ref("Subnet"), "SECURITY_GROUP": ref("SecurityGroup"),
                   "PROFILE": ref("InstanceProfile"), "AMI": ref("Ami"), "ERGO_ALLOWED": ref("AllowBedrock"),
-                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURE_DOCUMENT":ref("FeatureDocument"),"STANDARD_CREDITS":"true","IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId"),"UPDATER_FUNCTION":sub("clouddev2-${InstallationId}-updater")}
+                  "HEALTH_DOCUMENT": ref("HealthDocument"), "PAIR_DOCUMENT": ref("PairDocument"), "TOOL_DOCUMENT":ref("ToolDocument"),"CODEX_DOCUMENT":ref("CodexDocument"),"HUB_DOCUMENT":ref("HubDocument"),"FEATURE_DOCUMENT":ref("FeatureDocument"),"STANDARD_CREDITS":"true","IDLE_DOCUMENT":ref("IdleDocument"),"AGENT_TOPIC":ref("AgentNotifications"),"PRICE_LOOKUP":"true","PROVIDERS_DOCUMENT":ref("ProvidersDocument"),"DISCOVERY_DOCUMENT":ref("DiscoveryDocument"),"DIAGNOSTICS_DOCUMENT":ref("DiagnosticsDocument"), "ACCOUNT": ref("AWS::AccountId"),"UPDATER_FUNCTION":sub("clouddev2-${InstallationId}-updater"),"FAST_UPDATER_BATCH":"true","UPDATE_WAKE_RUNNER":update_wake}
     r["RunnerRole"] = role("lambda.amazonaws.com", [logs("runner"),ddb,
         policy("s3:GetObject",sub("${Releases.Arn}/releases/*")),policy("s3:PutObject",sub("${Releases.Arn}/current.json")),
         policy(["ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeVolumesModifications"], "*", region),
@@ -319,15 +321,15 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         policy(["apigateway:GET","apigateway:PATCH"],sub("arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/${HttpApi}/stages/$default"))])
     r["RecoveryRole"]=role("lambda.amazonaws.com",[logs("recovery")]+r["ApiRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][1:])
     r["ApiFunction"] = lambda_fn("api", bundle(["budgeting","config","providers","infrastructure","features","state","store","tailscale","api","releases","usage","aws_entry"], ("aws_entry","api_handler"), {"BUILD_RELEASE":release_version}),
-        "ApiRole", {**env, "CLIENT_ID": ref("Client"),"TAILSCALE_RUNNER_ROLE":get("RunnerRole","Arn"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
+        "ApiRole", {**env, "UPDATE_WAKE_RUNNER":update_wake, "CLIENT_ID": ref("Client"),"TAILSCALE_RUNNER_ROLE":get("RunnerRole","Arn"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
     r["RunnerFunction"] = lambda_fn("runner", bundle(["budgeting","config","providers","infrastructure","features","state","store","tailscale","runner","releases","aws_entry"], ("aws_entry","runner_handler"),
         {"BOOTSTRAP_FILES": bootstrap,"BUILD_RELEASE":release_version}), "RunnerRole", worker_env, timeout=55, concurrency=1)
     r["StaticFunction"] = lambda_fn("static", bundle(["releases","static"], ("static","serve"), {"STATIC_ASSETS": assets,"BUILD_RELEASE":release_version}),
         "StaticRole", {"CLIENT_ID": ref("Client"), "AUTH_ORIGIN": auth_origin, "INSTALLATION": ref("InstallationId"),"RELEASE_BUCKET":ref("Releases")})
     r["RecoveryFunction"]=lambda_fn("recovery",bundle(["budgeting","config","providers","infrastructure","features","state","store","tailscale","api","releases","usage","aws_entry"],("aws_entry","api_handler")),
-        "RecoveryRole",{**env,"CLIENT_ID":ref("Client"),"TAILSCALE_RUNNER_ROLE":get("RunnerRole","Arn"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
+        "RecoveryRole",{**env,"UPDATE_WAKE_RUNNER":update_wake,"CLIENT_ID":ref("Client"),"TAILSCALE_RUNNER_ROLE":get("RunnerRole","Arn"),"RELEASE_REPO":release_repo,"RELEASE_REPO_ID":str(release_repo_id)})
     r["UpdaterFunction"]=lambda_fn("updater",bundle(["budgeting","config","providers","infrastructure","features","state","store","releases","updater","aws_entry"],("aws_entry","updater_handler")),
-        "UpdaterRole",{**env,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-"),"HTTP_API":ref("HttpApi")},timeout=55,concurrency=1)
+        "UpdaterRole",{**env,"UPDATE_WAKE_RUNNER":update_wake,"INSTALLATION_PREFIX":sub("clouddev2-${InstallationId}-"),"HTTP_API":ref("HttpApi")},timeout=55,concurrency=1)
     for name in ("Api","Runner","Static","Recovery","Updater"):
         r[name+"Function"]["Properties"]["Tags"] = common_tags
     for name in ("Api","Runner"):
@@ -360,8 +362,12 @@ def template(release_repo="NullTreeBee/CloudDevServer2",release_repo_id=15184552
         "Targets":[{"Id":"Runner","Arn":ref("RunnerAlias"),"RetryPolicy":{"MaximumRetryAttempts":0}}]})
     r["TickInvoke"] = resource("AWS::Lambda::Permission", {"Action":"lambda:InvokeFunction","FunctionName":ref("RunnerAlias"),
         "Principal":"events.amazonaws.com","SourceArn":get("Tick","Arn")})
-    # Dedicated updater remains separately privileged, but the one-minute
-    # lifecycle worker invokes it only while a reviewed update is in flight.
+    # Dedicated updater remains separately privileged. Immediate update wakes
+    # are bounded and the original minute tick remains the safety/retry path.
+    r["RunnerWakeAsyncConfig"]=resource("AWS::Lambda::EventInvokeConfig",{
+        "FunctionName":ref("RunnerFunction"),"Qualifier":"live",
+        "MaximumRetryAttempts":0,"MaximumEventAgeInSeconds":60},DependsOn="RunnerAlias")
+
     r["UpdaterAsyncConfig"]=resource("AWS::Lambda::EventInvokeConfig",{
         "FunctionName":ref("UpdaterFunction"),"Qualifier":"$LATEST",
         "MaximumRetryAttempts":0,"MaximumEventAgeInSeconds":60})

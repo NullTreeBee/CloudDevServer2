@@ -317,3 +317,23 @@ regression tests. The stack and SSM scripts still require acceptance in an
 isolated AWS installation, including actual service transitions, Tailscale
 routes, device UI, credit-mode updates and billing verification. No AWS changes
 are made just by committing source or the generated installer to GitHub.
+
+
+### Faster software updates
+
+The lifecycle worker still performs the independent safety check every minute.
+While an approved update is active, it now advances consecutive persisted
+steps in a bounded burst, rather than waiting a minute between every phase.
+On existing deployments the faster lifecycle worker also drives the legacy
+immutable backend updater through short synchronous calls. The lifecycle
+worker must release its reserved concurrency slot before a candidate lifecycle
+worker's health check, so that phase still uses the ordinary asynchronous
+dispatch and may require another safety tick.
+
+A stack installed or updated with the newer CloudFormation template also has
+an immediate, installation-scoped update wake and a faster immutable updater.
+The API can only invoke the existing lifecycle worker's live alias; it cannot
+publish or change Lambda code. The immutable updater still only handles the
+existing reviewed actions. No second periodic trigger, new compute instance,
+or always-running service is needed. Retry and health-check delays from AWS
+and workspace tool installation time remain variable.

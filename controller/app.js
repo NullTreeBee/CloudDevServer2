@@ -1342,7 +1342,7 @@ let pollAt=Date.now();
 setInterval(()=>{
   if(document.hidden||!token)return;
   const active=hasPendingOperation();
-  const interval=active?10000:state?.power==="running"?30000:60000;
+  const interval=active?5000:state?.power==="running"?30000:60000;
   if(Date.now()-pollAt>=interval){pollAt=Date.now();void refresh();}
 },5000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
