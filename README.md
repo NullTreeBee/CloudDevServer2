@@ -1,8 +1,12 @@
-# CloudDevServer 2.0
+# Dev Workshop
 
 A self-hosted, mobile-first AWS development platform. Manage an on-demand
 private workspace from a phone, without a GitHub runtime dependency, local
 Terraform installation or AWS access keys.
+
+Formerly CloudDevServer 2.0. Existing repository, AWS resource names,
+resource tags, Tailscale tags and installation identifiers remain unchanged
+for compatibility; no resource migration is needed.
 
 **Status: implementation preview, not a production-verified release.** The
 installer builds a real AWS management plane; local tests use mocked AWS
@@ -72,7 +76,7 @@ See [Development Hub setup and workflows](docs/development-hub.md) for phone-fir
 
 ## Architecture
 
-![CloudDevServer 2.0 architecture](docs/architecture.png)
+![Dev Workshop architecture](docs/architecture.png)
 
 The management plane is independent of EC2. This implementation uses API
 Gateway + Lambda for the static controller and scheduled, typed AWS operations

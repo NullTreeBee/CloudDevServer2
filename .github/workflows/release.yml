@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" >/dev/null
-          gh release create "v$VERSION" --verify-tag --draft --title "CloudDevServer2 $VERSION" --notes "Built and validated by the release workflow." dist/github-release/*.json
+          gh release create "v$VERSION" --verify-tag --draft --title "Dev Workshop $VERSION" --notes "Built and validated by the release workflow." dist/github-release/*.json
           # Publishing only after every asset upload succeeds preserves immutability.
           gh release edit "v$VERSION" --draft=false
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --jq .immutable)" != "true" ]]; then

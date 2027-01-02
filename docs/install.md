@@ -158,7 +158,7 @@ Once the workspace is installed and running:
 
    | Field | Value |
    | --- | --- |
-   | Description | Cloud Dev Server 2 |
+   | Description | Dev Workshop |
    | Reusable | Off |
    | Expiration | 1 day |
    | Ephemeral | Off (retain the server identity when stopped) |

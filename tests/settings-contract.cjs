@@ -197,8 +197,8 @@ console.log("Focused settings navigation contract passed");
 // The first-time install action lives exclusively in the setup page.
 const html=fs.readFileSync(require("node:path").join(__dirname,"../controller/index.html"),"utf8");
 assert.equal((html.match(/data-action="install"/g)||[]).length,1);
-assert.ok(html.includes("<title>Cloud Dev Server</title>"));
-assert.ok(html.includes("<div>Cloud Dev Server</div>"));
+assert.ok(html.includes("<title>Dev Workshop</title>"));
+assert.ok(html.includes("<div>Dev Workshop</div>"));
 assert.ok(!html.includes('id="installation"'));
 assert.ok(!html.includes("<h2>Setup operation</h2>"));
 const setupMarkup=html.slice(html.indexOf('id="setup-review"'),html.indexOf('id="setup-followup"'));
@@ -207,8 +207,11 @@ const settingsCategories=[...html.matchAll(/data-settings-tab data-settings="([^
 assert.deepEqual(setupCategories,settingsCategories.slice(0,4),"setup and settings use identical categories, labels and destinations");
 assert.ok(walk($("settings-infra")).some(n=>n.textContent==="Installation ID"));
 const manifest=JSON.parse(fs.readFileSync(require("node:path").join(__dirname,"../controller/manifest.webmanifest"),"utf8"));
-assert.equal(manifest.name,"Cloud Dev Server");
-assert.equal(manifest.short_name,"Cloud Dev");
+assert.equal(manifest.name,"Dev Workshop");
+assert.equal(manifest.short_name,"Dev Workshop");
+assert.equal(manifest.start_url,"/");
+assert.ok(html.includes('name="apple-mobile-web-app-title" content="Dev Workshop"'));
+assert.ok(html.includes("Cloud Dev Server: legacy reinstall health-check marker."));
 assert.ok(html.slice(html.indexOf('id="setup"'),html.indexOf('id="workspace"')).includes('id="setup-install"'));
 assert.ok(!html.slice(html.indexOf('id="server-control"'),html.indexOf('id="session-panel"')).includes('data-action="install"'));
 function setup(){vm.runInContext('renderSetup(state.jobs.find(j=>!terminal.has(j.status)),state.power)',ctx);}

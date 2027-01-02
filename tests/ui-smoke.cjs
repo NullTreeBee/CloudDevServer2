@@ -63,7 +63,7 @@ const server=http.createServer(async(req,res)=>{
   await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
   await page.getByRole("button",{name:"Back to overview",exact:true}).click();
   await page.getByRole("heading",{name:"Stopped",exact:true}).waitFor();
-  await page.locator("header").getByText("Cloud Dev Server",{exact:true}).waitFor();
+  await page.locator("header").getByText("Dev Workshop",{exact:true}).waitFor();
   assert.equal(await page.locator("header small").count(),0);
   assert.equal(await page.getByRole("button",{name:"Start",exact:true}).isEnabled(),true);
   assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),false);

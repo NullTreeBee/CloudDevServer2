@@ -71,7 +71,7 @@ def main():
     parser.add_argument("--repository-id",type=int,default=DEFAULT_REPOSITORY_ID)
     args=parser.parse_args()
     manifest=json.loads(args.manifest.read_text()) if args.manifest else {
-        "version":args.version,"releases":[{"component":name,"summary":"CloudDevServer2 "+args.version+" "+name}
+        "version":args.version,"releases":[{"component":name,"summary":"Dev Workshop "+args.version+" "+name}
                     for name in ("controller","api","runner")]}
     import re
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",str(manifest.get("version"))):
