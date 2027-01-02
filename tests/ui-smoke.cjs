@@ -67,6 +67,25 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await page.locator("header small").count(),0);
   assert.equal(await page.getByRole("button",{name:"Start",exact:true}).isEnabled(),true);
   assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),false);
+  assert.equal(await page.locator("#workshop-hero").getAttribute("data-state"),"stopped");
+  assert.equal(await page.locator("#overview-tool-list a").count(),0);
+  state.power="running";
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("heading",{name:"Running",exact:true}).waitFor();
+  assert.equal(await page.locator("#workshop-hero").getAttribute("data-state"),"running");
+  await page.locator("#overview-tool-list").getByRole("link",{name:"OpenCode",exact:true}).waitFor();
+  assert.equal(await page.locator("#overview-tool-list").getByRole("link",{name:"OpenCode",exact:true}).getAttribute("href"),"https://example.tail123.ts.net:8446/");
+  assert.equal(await page.getByRole("button",{name:"Stop",exact:true}).isEnabled(),true);
+  await page.setViewportSize({width:320,height:760});
+  for(const colorScheme of ["light","dark"]){
+    await page.emulateMedia({colorScheme});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.equal(await page.locator("#workshop-message").isVisible(),true);
+  }
+  await page.setViewportSize({width:390,height:844});
+  state.power="stopped";
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByRole("heading",{name:"Stopped",exact:true}).waitFor();
   await page.getByRole("button",{name:"Settings"}).click();
   await page.getByRole("button",{name:"Machine & storage",exact:true}).click();
   assert.equal(await page.locator("#configuration-settings").isVisible(),true);

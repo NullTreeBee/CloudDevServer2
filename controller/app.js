@@ -524,6 +524,11 @@ function connectionRows(){
   for(const [label,port,path,key] of [["OpenCode",8446,"/","opencode"],["VS Code",8445,"/","vscode"],["Files",8447,"/","files"],["Development Hub",8447,"/hub","hub"],...[0,1,2,3].map(i=>["Preview "+(i+1),8448+i,"/","previews"])])rows.push([label,dns?"https://"+dns+":"+port+path:null,f[key],key]);
   return rows;
 }
+// Both the existing private connections page and the Studio overview use
+// the same validated, feature-aware connection directory.
+function workspaceLinkRows(){
+  return connectionRows().filter(([,url,enabled,key])=>key&&key!=="previews"&&enabled&&url&&(key!=="hub"||state.hub_version));
+}
 let infraRendered=null,lastUsage=null,budgetRendered=null,budgetSyncRendered=null;
 function savedBudget(){
   return {budget_scope:state.config.budget_scope||"workspace",monthly_budget_usd:state.config.monthly_budget_usd,ergo_monthly_budget_usd:state.config.ergo_monthly_budget_usd};
@@ -962,12 +967,39 @@ function renderSetup(live,power){
   const emergency=!!live&&(["running","pending","stopping"].includes(power)||live.action==="install"&&live.status!=="awaiting-approval");
   for(const id of ["stop-now","setup-stop-now"]){$(id).hidden=!emergency||(id==="setup-stop-now"&&!setupLive);$(id).disabled=busy||!!state.stop_requested;}
 }
+let overviewToolSignature;
+function renderOverviewStudio(power,live){
+  const hero=$("workshop-hero"),list=$("overview-tool-list");
+  if(!hero||!list)return; // Older cached shell.
+  const updating=live?.status==="running"&&updateActions.has(live.action);
+  const paired=!!state.instance_id&&/^[a-z0-9.-]+\.ts\.net$/.test(state.tailnet_dns||"");
+  hero.setAttribute("data-state",updating?"updating":["running","stopped","pending","stopping","absent","offline"].includes(power)?power:"unknown");
+  $("workshop-message").textContent=updating?"Updating your workshop":
+    ({running:paired?"Your workshop is open.":"Your server is running.",stopped:"Ready when you are.",pending:"Opening your workshop…",stopping:"Closing your workshop…",absent:"Make it your workspace.",offline:"Connection interrupted"})[power]||"Your workshop";
+  $("overview-tools").hidden=!paired;
+  $("overview-tools-hint").textContent=power==="running"?"":power==="offline"?"Server status is unavailable.":"Start the server to open your private tools.";
+  const rows=paired&&power==="running"?[...workspaceLinkRows(),["SSH details",null,true,"ssh"]]:[];
+  const signature=JSON.stringify(rows);
+  if(signature===overviewToolSignature)return; // Preserve focus across polls.
+  overviewToolSignature=signature;
+  list.replaceChildren();
+  const glyphs={opencode:">_",vscode:"</>",files:"▱",hub:"▣",ssh:">_"};
+  for(const [name,url,,key] of rows){
+    const row=element(url?"a":"button","","workshop-tool");
+    if(url){row.href=url;row.target="_blank";row.rel="noreferrer";}
+    else{row.type="button";row.onclick=()=>showPage("workspace");}
+    const glyph=element("span",glyphs[key],"tool-glyph"),arrow=element("span",url?"↗":"›","tool-arrow");
+    for(const node of [glyph,arrow])node.setAttribute("aria-hidden","true");
+    row.append(glyph,element("strong",name),arrow);list.append(row);
+  }
+}
 function render(){
   const live=state.jobs.find(j=>!terminal.has(j.status))||state.update_queue?.[0];
   const power=state.power||"absent";
   $("power").textContent=power==="absent"?"Not installed":power.charAt(0).toUpperCase()+power.slice(1);
   $("server-detail").textContent=state.instance_id?state.config.instance_type+" · "+state.config.region:"Install your private development workspace.";
   $("connection").textContent="Connected";
+  renderOverviewStudio(power,live);
   $("runtime").textContent=((state.runtime_seconds||0)/3600).toFixed(1)+" h";
   $("runtime-limit").textContent="of "+state.config.monthly_runtime_hours+" hours";
   $("runtime-progress").value=Math.min(100,(state.runtime_seconds||0)/(state.config.monthly_runtime_hours*36));
@@ -987,8 +1019,7 @@ function render(){
   }));
   const links=$("links");links.replaceChildren();
   if(state.tailnet_dns&&/^[a-z0-9.-]+\.ts\.net$/.test(state.tailnet_dns)){
-    for(const [name,url,enabled,key] of connectionRows().filter(r=>r[3]&&r[3]!=="previews")){
-      if(!enabled||!url||(key==="hub"&&!state.hub_version))continue;
+    for(const [name,url] of workspaceLinkRows()){
       const a=element("a",name);a.href=url;a.target="_blank";a.rel="noreferrer";links.append(a);
     }
     links.append(element("p","SSH: dev@"+state.tailnet_dns+" · port 22"));
@@ -1175,7 +1206,7 @@ async function refresh(afterCurrent=false) {
   if(refreshInFlight){const result=await refreshInFlight;return afterCurrent?refresh():result;}
   refreshInFlight=(async()=>{
     try{const next=await api("status");if(!token||redirecting)return false;state=next;freshSession=false;$("login").hidden=true;$("dashboard").hidden=false;$("navigation").hidden=false;$("signout").hidden=false;render();if(state.runner_error)notice(state.runner_error);void refreshUsage();return true;}
-    catch(e){if(token){$("connection").textContent="Offline";if(!state)authScreen("Unable to connect","Check your connection and try again.",refresh);else notice(e.message);}return false;}
+    catch(e){if(token){$("connection").textContent="Offline";if(!state)authScreen("Unable to connect","Check your connection and try again.",refresh);else{renderOverviewStudio("offline",null);notice(e.message);}}return false;}
   })().finally(()=>{refreshInFlight=null;});
   return refreshInFlight;
 }

@@ -31,7 +31,7 @@ function harness({stored={},search="",path="/",status=[],tokens=[],offline=false
       if(url.endsWith("/status")){const next=status.shift();if(next instanceof Error)throw next;return next||response(200,{power:"stopped"});}
       throw Error("Unexpected fetch "+url);
     },
-    render(){},refreshUsage(){},
+    render(){},refreshUsage(){},renderOverviewStudio(power){doc.getElementById("workshop-hero").state=power;},notice(){},
   });
   vm.runInContext(auth+"\n"+refresh+"\n"+initialize,context);
   return {run:expr=>vm.runInContext(expr,context),nodes,requests,navigations,storage,location,
@@ -63,6 +63,12 @@ async function run(){
   assert.equal(existing.get("dashboard").hidden,false);
   assert.equal(existing.get("login").hidden,true);
   assert.equal(existing.requests[1].opts.headers.Authorization,"Bearer valid");
+  const lostConnection=harness({stored:{"cd2.session":"valid"},status:[response(200,{power:"running"}),new Error("offline")]});
+  await lostConnection.start();
+  await lostConnection.run("refresh()");
+  assert.equal(lostConnection.get("connection").textContent,"Offline");
+  assert.equal(lostConnection.get("workshop-hero").state,"offline");
+  assert.equal(lostConnection.get("dashboard").hidden,false);
 
   const expired=harness({stored:{"cd2.session":"expired","cd2.refresh":"refresh"},
     status:[response(401),response(200,{power:"stopped"})],
