@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from clouddev.api import route, actor_from_event
 from clouddev.config import WorkspaceConfig
@@ -268,9 +268,81 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(json.loads(gzip.decompress(packed)),value)
         self.assertEqual(self.builder.pack_json(value),self.builder.pack_json(value))
 
+    def assert_installer_matches_source(self, data):
+        """Compare source and full template, independent of zlib's encoding.
+
+        Gzip's fixed header does not guarantee identical deflate bytes across
+        zlib versions. Read only the builder's known compressed slots; reuse
+        their original encodings *only* for byte-identical uncompressed source.
+        Rebuilding the entire template then checks all wrappers, IAM, resource
+        properties and Lambda version fingerprints exactly as before.
+        """
+        import gzip
+        import re
+        resources=json.loads(data)["Resources"]
+        payloads={}
+        def remember(encoded):
+            raw=base64.b64decode(encoded,validate=True)
+            self.assertEqual(raw[:8],bytes.fromhex("1f8b080000000000"))
+            self.assertIn(raw[8],(0,2,4))
+            self.assertEqual(raw[9],255)
+            unpacked=gzip.decompress(raw)
+            previous=payloads.setdefault(unpacked,encoded)
+            self.assertEqual(previous,encoded,"One installer encodes the same payload differently")
+        for name in ("ApiFunction","RunnerFunction","StaticFunction","RecoveryFunction","UpdaterFunction"):
+            source=resources[name]["Properties"]["Code"]["ZipFile"]
+            for key in ("sources","extras"):
+                match=re.search(r"(?m)^_"+key+r"=json\.loads\(gzip\.decompress\(base64\.b64decode\('([A-Za-z0-9+/=]+)'\)\)\)$",source)
+                self.assertIsNotNone(match,f"Missing {name} {key} payload")
+                remember(match[1])
+        command=resources["HubDocument"]["Properties"]["Content"]["mainSteps"][0]["inputs"]["runCommand"][0]
+        match=re.fullmatch(r"set -eu; printf %s '([A-Za-z0-9+/=]+)' \| base64 -d \| python3 -I -",command)
+        self.assertIsNotNone(match,"Unexpected hub installer wrapper")
+        source=base64.b64decode(match[1],validate=True).decode()
+        match=re.match(r"HUB_BUNDLE='([A-Za-z0-9+/=]+)'\n",source)
+        self.assertIsNotNone(match,"Missing compressed hub assets")
+        remember(match[1])
+        def reuse(value):
+            raw=json.dumps(value).encode()
+            self.assertTrue(raw in payloads,"Checked-in installer has stale embedded source; regenerate with tools/build.py")
+            return payloads[raw]
+        with patch.object(self.builder,"pack_json",side_effect=reuse):
+            expected=json.dumps(self.builder.template(),sort_keys=True,separators=(",",":")).encode()
+        # A concise failure instead of printing hundreds of KiB of encoded code.
+        self.assertTrue(data==expected,"Checked-in installer properties or wrappers differ from current source; regenerate with tools/build.py")
+
     def test_committed_installer_matches_source(self):
-        expected=json.dumps(self.builder.template(),sort_keys=True,separators=(",",":")).encode()
-        self.assertEqual((ROOT/"installer"/"clouddev2-bootstrap.json").read_bytes(),expected)
+        self.assert_installer_matches_source((ROOT/"installer"/"clouddev2-bootstrap.json").read_bytes())
+
+    def test_installer_compression_variations_preserve_source_validation(self):
+        import gzip
+        import io
+        def alternate_pack(value):
+            output=io.BytesIO()
+            with gzip.GzipFile(fileobj=output,mode="wb",mtime=0,compresslevel=6) as stream:
+                stream.write(json.dumps(value).encode())
+            return base64.b64encode(output.getvalue()).decode()
+        def encoded(template):
+            return json.dumps(template,sort_keys=True,separators=(",",":")).encode()
+        with patch.object(self.builder,"pack_json",side_effect=alternate_pack):
+            alternate=self.builder.template()
+        self.assertNotEqual(encoded(alternate),encoded(self.template))
+        self.assert_installer_matches_source(encoded(alternate))
+        alternate["Resources"]["RunnerFunction"]["Properties"]["Timeout"]=60
+        with self.assertRaisesRegex(AssertionError,"properties or wrappers"):
+            self.assert_installer_matches_source(encoded(alternate))
+
+    def test_installer_consistency_rejects_stale_embedded_assets(self):
+        original=self.builder.pack_json
+        def stale_pack(value):
+            if "STATIC_ASSETS" in value:
+                value=copy.deepcopy(value)
+                value["STATIC_ASSETS"]["/app.js"][1]+="\n// stale asset"
+            return original(value)
+        with patch.object(self.builder,"pack_json",side_effect=stale_pack):
+            stale=self.builder.template()
+        with self.assertRaisesRegex(AssertionError,"stale embedded source"):
+            self.assert_installer_matches_source(json.dumps(stale,sort_keys=True,separators=(",",":")).encode())
 
     def test_bundles_execute_and_load_entrypoints(self):
         # Each bundle is self-contained alongside the AWS runtime's boto3. Compile
