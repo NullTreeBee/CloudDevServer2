@@ -117,7 +117,7 @@ def runner_update_burst(state, read, reconcile, invoke, remaining, *, batch_upda
     """
     from clouddev.state import active
     stalls = 0
-    for _ in range(12):
+    for _ in range(20):
         if state.get("stop_requested"):
             return state
         job = active(state)
@@ -155,9 +155,13 @@ def runner_update_burst(state, read, reconcile, invoke, remaining, *, batch_upda
             return state
         if progress_key(state) == before:
             stalls += 1
-            if stalls >= 3 or remaining() < 14_000:
+            # Lambda code preparation can take several seconds. Use more of
+            # this invocation's bounded budget instead of waiting a full tick.
+            # Do not turn a slow SSM tool install into high-frequency polling.
+            cap = 8 if updater_needed and job["action"] in BACKEND_ACTIONS else 3
+            if stalls >= cap or remaining() < 14_000:
                 return state
-            pause(2)
+            pause(min(stalls,3))
         else:
             stalls = 0
         # Re-read between calls so an emergency stop/cancellation cannot be
@@ -178,7 +182,7 @@ def updater_burst(state, read, write, advance, remaining, *, pause=time.sleep):
     if not original:
         return state
     stalls = 0
-    for _ in range(12):
+    for _ in range(20):
         job = active(state)
         if not job or job["id"] != original["id"] or state.get("stop_requested") or remaining() < 15_000:
             break
@@ -196,14 +200,14 @@ def updater_burst(state, read, write, advance, remaining, *, pause=time.sleep):
             stalls = 0
         else:
             stalls += 1
-            if stalls >= 5 or remaining() < 17_000:
+            if stalls >= 8 or remaining() < 17_000:
                 break
-            pause(2)
+            pause(min(stalls,3))
         state = read()
     return state
 
 
-def update_time_budget(context, seconds=30):
+def update_time_budget(context, seconds=48):
     deadline = time.monotonic()+seconds
     return lambda: min(context.get_remaining_time_in_millis()-1000,
                        int((deadline-time.monotonic())*1000))

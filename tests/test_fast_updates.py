@@ -118,8 +118,8 @@ class FastUpdatesTests(unittest.TestCase):
         d = Driver([API])
         stalled = Mock(return_value=True)
         result = d.burst(invoke=stalled)
-        self.assertEqual(stalled.call_count, 3)
-        self.assertEqual(d.pause.call_count, 2)
+        self.assertEqual(stalled.call_count, 8)
+        self.assertEqual(d.pause.call_count, 7)
         self.assertEqual(active(result)["status"], "queued")
 
     def test_low_time_budget_and_idle_do_not_start_sync_work(self):
@@ -153,7 +153,7 @@ class FastUpdatesTests(unittest.TestCase):
         d.client.invoke.side_effect = [Throttled(), normal(FunctionName="isolated-runner")]
         result = updater_burst(state, d.read, d.write, d.advance, lambda: 30_000, pause=d.pause)
         self.assertEqual(result["backend_versions"]["runner"], "4")
-        d.pause.assert_called_once_with(2)
+        d.pause.assert_called_once_with(1)
 
     def test_template_scope_and_safety_tick(self):
         builder = module("fast_builder", "tools/build.py")

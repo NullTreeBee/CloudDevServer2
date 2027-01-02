@@ -106,12 +106,21 @@ class GitHubReleaseSource:
 def from_env(boto3,env,github=False):
     source=None
     if github and env.get("RELEASE_REPO"):
+        # A release operation reads one repository credential snapshot. In the
+        # public-repository case this also caches ParameterNotFound, avoiding
+        # several unnecessary SSM calls per catalogue/bulk update. from_env is
+        # instantiated per API invocation; nothing is cached across requests.
+        missing=object()
+        credential=missing
         def token():
-            try:
-                return boto3.client("ssm").get_parameter(Name=release_token_name(env["INSTALLATION"]),WithDecryption=True)["Parameter"]["Value"]
-            except Exception as exc:
-                if getattr(exc,"response",{}).get("Error",{}).get("Code")=="ParameterNotFound":return None
-                raise
+            nonlocal credential
+            if credential is missing:
+                try:
+                    credential=boto3.client("ssm").get_parameter(Name=release_token_name(env["INSTALLATION"]),WithDecryption=True)["Parameter"]["Value"]
+                except Exception as exc:
+                    if getattr(exc,"response",{}).get("Error",{}).get("Code")!="ParameterNotFound":raise
+                    credential=None
+            return credential
         source=GitHubReleaseSource(env["RELEASE_REPO"],token,repository_id=int(env["RELEASE_REPO_ID"]))
     return ReleaseStore(boto3.client("s3"),env["RELEASE_BUCKET"],source)
 

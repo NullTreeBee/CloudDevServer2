@@ -337,3 +337,12 @@ publish or change Lambda code. The immutable updater still only handles the
 existing reviewed actions. No second periodic trigger, new compute instance,
 or always-running service is needed. Retry and health-check delays from AWS
 and workspace tool installation time remain variable.
+
+Release publishing also preserves the exact previously verified package and
+version of each unchanged component. For example, changing only the controller
+does not require redeploying either backend Lambda. Every new immutable
+release still includes a complete catalogue, so skipping releases is safe.
+The longer but bounded update burst uses short backoff while AWS prepares
+candidate code, rather than deferring an otherwise ready update to the next
+minute. The normal Lambda timeout and independent safety timer remain in place.
+No additional always-running resources are required.

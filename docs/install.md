@@ -344,6 +344,15 @@ The installer pins the repository name and numeric ID.
    published immutable version. The workflow checks immutability after
    publication; if disabled, the controller will refuse the mutable release.
 
+The workflow also compares each package against the last verified immutable
+release, rebuilding it with its previous version for an exact comparison.
+Unchanged packages keep their previous digest and component version, so the
+controller only offers components that actually changed. The latest release
+still contains a complete catalogue and every referenced package: installations
+can skip intermediate releases. Fresh installations report the corresponding
+per-component versions. If the previous release cannot be verified, all
+components are rebuilt from reviewed source.
+
 Alternatively, a publisher can prepare assets locally:
 
 ```sh

@@ -26,13 +26,14 @@ jobs:
           go run tests/validate_ssm_patterns.go installer/clouddev2-bootstrap.json
       - name: Build release assets
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           REPOSITORY: ${{ github.repository }}
           REPOSITORY_ID: ${{ github.repository_id }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          python3 tools/publish-release.py --version "$VERSION" --repository "$REPOSITORY" --repository-id "$REPOSITORY_ID" --output dist/github-release
+          python3 tools/publish-release.py --version "$VERSION" --repository "$REPOSITORY" --repository-id "$REPOSITORY_ID" --output dist/github-release --reuse-unchanged
       - name: Upload and publish immutable GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
