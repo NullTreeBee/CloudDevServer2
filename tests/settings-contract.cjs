@@ -386,7 +386,7 @@ const refreshUpdates=()=>vm.runInContext("renderReleaseCatalog()",ctx);
 vm.runInContext("catalogEntries=catalogFixture;renderReleaseCatalog()",ctx);
 assert.equal($("controller-version").textContent,"Controller: 2.0.4");
 assert.equal(updateRows().length,3);
-assert.ok(label(updateRow("controller"),"Up to date"));
+assert.ok(label(updateRow("controller"),"Installed"));
 assert.equal(buttons(updateRow("controller")).length,0);
 assert.ok(label(updateRow("api"),"Available 2.0.4"));
 assert.ok(label(updateRow("runner"),"Available 2.0.4"));
@@ -396,7 +396,7 @@ state.backend_versions={api:"2"};
 state.jobs=[{action:"update-backend",status:"succeeded",step:"Backend version activated",target_version:"2",proposed:{component:"api",version:"2.0.4",digest:apiDigest}}];
 refreshUpdates();
 assert.equal(buttons(updateRow("api")).length,0);
-assert.ok(label(updateRow("api"),"Up to date"));
+assert.ok(label(updateRow("api"),"Installed"));
 // A CloudFormation update may move a live alias without updating the old
 // job history; the actually executing version must win.
 state.release_runtime={api:{lambda_version:"3",version:"2.0.3"},runner:{lambda_version:"5",version:"2.0.4"}};
@@ -447,18 +447,34 @@ buttons(updateRow("runner"))[1].onclick();
 assert.equal(requests.at(-1).path,"cancel");
 const sameRow=updateRow("runner");refreshUpdates();assert.equal(updateRow("runner"),sameRow,"unchanged polling preserves expanded details");
 review.status="running";review.step="health-check";refreshUpdates();
-assert.ok(label(updateRow("runner"),"Checking new version"));
+assert.ok(label(updateRow("runner"),"Installing…"));
+assert.ok(!visibleNodes(updateRow("runner")).some(n=>n.textContent.includes("health-check")),"technical stages are not primary status labels");
+assert.ok(walk(updateRow("runner")).some(n=>n.textContent.includes("health-check")),"technical stage remains available in details");
 assert.deepEqual(buttons(updateRow("runner")).map(b=>b.textContent),["Cancel"]);
 ctx.busy=true;refreshUpdates();assert.equal(buttons(updateRow("runner"))[0].disabled,true);
 ctx.busy=false;refreshUpdates();assert.equal(buttons(updateRow("runner"))[0].disabled,false,"running job cancellation unlocks without catalogue refresh");
 review.status="failed";review.error="Candidate health check failed";refreshUpdates();
+assert.ok(label(updateRow("runner"),"Update failed"));
 assert.ok(label(updateRow("runner"),"Candidate health check failed"));
 assert.ok(buttons(updateRow("runner")).some(b=>b.textContent==="Retry update"));
 review.status="succeeded";review.target_version="6";state.backend_versions.runner="6";state.release_runtime.runner={lambda_version:"6",version:"2.0.4"};refreshUpdates();
 assert.equal(buttons(updateRow("runner")).length,0);
-assert.ok(label(updateRow("runner"),"Up to date"));
+assert.ok(label(updateRow("runner"),"Installed"));
 assert.ok(html.indexOf('id="release-catalog"')<html.indexOf("Backups &amp; rebuild"));
 assert.ok(!html.includes('id="update-operation"'));
+// All software installation phases have the same user-facing status.
+for(const step of ["prepare","publish","health-check","switch-alias","updating-tool","unknown"]){
+  ctx.statusJob={action:"update-backend",status:"running",step};
+  assert.equal(vm.runInContext("updateStatus(statusJob)",ctx),"Installing…");
+}
+for(const [status,expected] of [["queued","Waiting to start"],["succeeded","Installed"],["failed","Update failed"],["cancelled","Cancelled"]]){
+  ctx.statusJob={action:"update-backend",status};
+  assert.equal(vm.runInContext("updateStatus(statusJob)",ctx),expected);
+}
+ctx.statusJob={action:"rollback-backend",status:"running"};
+assert.equal(vm.runInContext("updateStatus(statusJob)",ctx),"Restoring previous version…");
+ctx.statusJob={action:"configure-infrastructure",status:"running"};
+assert.equal(vm.runInContext("updateStatus(statusJob)",ctx),"Applying changes…");
 console.log("Compact update list, inline approval, progress and rollback contract passed");
 
 // The queue-capable controller allows additions while the first update runs.
@@ -480,7 +496,7 @@ assert.equal(requests.at(-1).data.confirm,true);
 assert.match(confirmations.at(-1),/Management API 2.0.4/);
 const runningApi={id:"api-live-update",action:"update-backend",status:"running",step:"publish",proposed:{component:"api",version:"2.0.4",digest:apiDigest}};
 state.jobs=[runningApi];refreshUpdates();
-assert.ok(label(updateRow("api"),"Publishing candidate"));
+assert.ok(label(updateRow("api"),"Installing…"));
 const runnerQueue=buttons(updateRow("runner")).find(x=>x.textContent==="Install update");
 assert.ok(runnerQueue&&!runnerQueue.disabled,"another component remains queueable while API is running");
 runnerQueue.onclick();
@@ -488,7 +504,7 @@ assert.deepEqual(Array.from(requests.at(-1).data.digests),[runnerDigest]);
 const waitingRunner={id:"runner-waiting",action:"update-backend",status:"queued",step:"waiting-for-turn",proposed:{component:"runner",version:"2.0.4",digest:runnerDigest}};
 state.update_queue=[waitingRunner];refreshUpdates();
 assert.ok(label(updateRow("runner"),"Waiting to start"));
-assert.ok(label(updateRow("runner"),"This will start automatically when the updater is ready. You can close the app and check back later."));
+assert.ok(label(updateRow("runner"),"Starts automatically."));
 assert.ok(!buttons(updateRow("runner")).some(x=>x.textContent==="Install update"));
 assert.ok(!buttons(updateRow("controller")).find(x=>x.textContent==="Install update").disabled);
 $("update-all").onclick();

@@ -643,8 +643,8 @@ function updateStatus(job){
   const settings=job.action==="configure-infrastructure";
   if(job.status==="awaiting-approval")return rollback?"Confirm rollback":settings?"Review settings":"Ready to install";
   if(job.status==="queued")return "Waiting to start";
-  if(job.status==="running")return ({prepare:"Preparing update",publish:"Publishing candidate", "health-check":"Checking new version", "switch-alias":"Activating new version", "updating-tool":"Updating workspace tool"})[job.step]||"Applying changes";
-  if(job.status==="succeeded")return rollback?"Rollback complete":settings?"Settings updated":"Update complete";
+  if(job.status==="running")return rollback?"Restoring previous version…":settings?"Applying changes…":"Installing…";
+  if(job.status==="succeeded")return rollback?"Rollback complete":settings?"Settings updated":"Installed";
   if(job.status==="failed")return rollback?"Rollback failed":settings?"Settings update failed":"Update failed";
   if(job.status==="cancelled")return "Cancelled";
   return "Waiting for status";
@@ -673,7 +673,8 @@ function renderUpdateJob(job,controls,inline=true){
   }else if(job.status==="running"||job.status==="queued"){
     const target=proposal.tool_version||proposal.version;
     if(target&&!rollback)box.append(element("p","Version "+target));
-    box.append(element("p",job.status==="queued"?"This will start automatically when the updater is ready. You can close the app and check back later.":"You can close the app and check back later."));
+    if(job.status==="queued")box.append(element("p","Starts automatically."));
+    if(!inline)box.append(element("p","You can close the app and check back later."));
   }else if(job.status==="succeeded"&&proposal.version&&!rollback&&!infra){
     box.append(element("p","Version "+(proposal.tool_version||proposal.version)));
   }
@@ -783,7 +784,7 @@ function renderReleaseCatalog(){
     }
     if(name==="controller"&&reload){
       const completed=element("div","","update-review"),b=element("button","Reload controller","primary");
-      completed.append(element("h4","Update complete"),element("p","Reload to open the installed version."));
+      completed.append(element("h4","Installed"),element("p","Reload to open the installed version."));
       b.onclick=()=>location.reload();completed.append(b);row.append(completed);list.append(row);continue;
     }
     if(job&&job.status==="failed")row.append(renderUpdateJob(job,false));
@@ -802,7 +803,7 @@ function renderReleaseCatalog(){
         row.append(choice);
       }
     }else if((catalogEntries||[]).some(x=>x.component===name&&alreadyInstalled(x))){
-      head.append(element("span","Up to date","update-state current"));
+      head.append(element("span","Installed","update-state current"));
     }
     list.append(row);
   }
@@ -1199,7 +1200,7 @@ function operationFeedback(path,data,result,previous){
   if(Array.isArray(result.jobs)){
     if(!result.jobs.length)return "No new updates were scheduled.";
     const names=result.jobs.map(job=>releaseLabels[updateComponent(job)]||operationName(job)).join(", ");
-    return result.jobs.length===1?names+" update scheduled. It will install automatically when the updater is ready. You can close the app and check back later.":"Updates scheduled: "+names+". Updates install automatically, one at a time. You can close the app and check back later.";
+    return result.jobs.length===1?names+" update scheduled. Installation starts automatically. You can close the app and check back later.":"Updates scheduled: "+names+". Updates install automatically, one at a time. You can close the app and check back later.";
   }
   const job=result.job||previous||{action:data.action};
   const name=operationName(job);
